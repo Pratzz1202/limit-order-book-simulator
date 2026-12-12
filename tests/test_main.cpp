@@ -1,0 +1,1070 @@
+#include "app/engine.h"
+#include "domain/book_events.h"
+#include "domain/price_format.h"
+#include "runtime/spsc_queue.h"
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+struct TestCase {
+    const char* name;
+    void (*fn)();
+};
+
+static std::vector<TestCase>& registry() {
+    static std::vector<TestCase> tests;
+    return tests;
+}
+
+struct Registrar {
+    Registrar(const char* name, void (*fn)()) { registry().push_back({name, fn}); }
+};
+
+#define TEST_CASE(name)                                                                                 \
+    static void name();                                                                                 \
+    static Registrar name##_reg(#name, &name);                                                          \
+    static void name()
+
+#define REQUIRE(cond)                                                                                   \
+    do {                                                                                                \
+        if (!(cond)) {                                                                                  \
+            throw std::runtime_error(std::string("REQUIRE failed: ") + #cond + " (" __FILE__ ":" +      \
+                                     std::to_string(__LINE__) + ")");                                   \
+        }                                                                                               \
+    } while (0)
+
+#define REQUIRE_EQ(a, b)                                                                                \
+    do {                                                                                                \
+        auto va_ = (a);                                                                                 \
+        auto vb_ = (b);                                                                                 \
+        if (!(va_ == vb_)) {                                                                            \
+            std::ostringstream os_;                                                                     \
+            os_ << "REQUIRE_EQ failed: " #a " == " #b " (" << va_ << " vs " << vb_                      \
+                << ") (" __FILE__ ":" << __LINE__ << ")";                                               \
+            throw std::runtime_error(os_.str());                                                        \
+        }                                                                                               \
+    } while (0)
+
+// ---------------------------------------------------------------- helpers
+
+// Split a CSV line into fields, keeping empty ones.
+static std::vector<std::string> splitCsv(const std::string& line) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : line) {
+        if (c == ',') {
+            out.push_back(cur);
+            cur.clear();
+        } else
+            cur.push_back(c);
+    }
+    out.push_back(cur);
+    return out;
+}
+
+static std::vector<std::string> readLines(const std::string& path) {
+    std::vector<std::string> out;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty()) out.push_back(line);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- matching
+
+TEST_CASE(test_basic_match) {
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order buy(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order sell(2, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    REQUIRE(book.addOrder(buy).ok());
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.stats().trades, 1u);
+    double ask = 0;
+    int aq = 0;
+    REQUIRE(book.bestAsk(ask, aq) == false); // no ask after match
+    double bid = 0;
+    int bq = 0;
+    REQUIRE(book.bestBid(bid, bq));
+    REQUIRE_EQ(bq, 5);
+}
+
+TEST_CASE(test_maker_price_rule) {
+    // Aggressor crossing through a better-priced maker trades at the MAKER's
+    // price, not its own limit.
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order rest(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    REQUIRE(book.addOrder(rest).ok());
+    Order aggr(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10050, 10);
+    auto r = book.addOrder(aggr);
+    REQUIRE(r.status == ExecStatus::Filled);
+    REQUIRE_EQ(r.filledQty, 10);
+    REQUIRE_EQ(r.avgPxTicks, 10000); // maker price
+    REQUIRE_EQ(book.trades().back().priceTicks, 10000);
+}
+
+TEST_CASE(test_price_time_priority) {
+    // Same price: earlier order fills first.
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order first(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    Order second(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    REQUIRE(book.addOrder(first).ok());
+    REQUIRE(book.addOrder(second).ok());
+    Order sell(3, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.trades().back().buyId, 1);
+}
+
+// ------------------------------------------------- time-in-force semantics
+
+TEST_CASE(test_ioc_partial_fill_is_accepted_and_remainder_killed) {
+    // An IOC that trades some and cannot trade the rest was ACCEPTED. It must
+    // not be reported as a reject, and the killed remainder must be visible.
+    OrderBook book(100);
+    Order sell(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 4);
+    REQUIRE(book.addOrder(sell).ok());
+    Order ioc(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::IOC, 10100, 10);
+    auto r = book.addOrder(ioc);
+    REQUIRE(r.ok()); // accepted, not rejected
+    REQUIRE(r.status == ExecStatus::CanceledUnfilled);
+    REQUIRE(r.cancel == CancelReason::NO_LIQUIDITY);
+    REQUIRE_EQ(r.filledQty, 4);
+    REQUIRE(r.reject == RejectReason::NONE);
+    REQUIRE(!book.hasOrder(2)); // remainder did not rest
+}
+
+TEST_CASE(test_ioc_zero_fill_takes_same_path_as_partial) {
+    // The zero-fill case must be reported identically to the partial case --
+    // that symmetry is the whole point of separating exec status from reject.
+    OrderBook book(100);
+    Order sell(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 4);
+    REQUIRE(book.addOrder(sell).ok());
+    Order ioc(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::IOC, 9000, 10);
+    auto r = book.addOrder(ioc);
+    REQUIRE(r.ok());
+    REQUIRE(r.status == ExecStatus::CanceledUnfilled);
+    REQUIRE(r.cancel == CancelReason::NO_LIQUIDITY);
+    REQUIRE_EQ(r.filledQty, 0);
+}
+
+TEST_CASE(test_fok_all_or_nothing_emits_no_partial_trades) {
+    // A FOK that cannot fill in full must emit ZERO trades -- the trial match
+    // has to be non-mutating, not fill-then-roll-back.
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order sell(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 5);
+    REQUIRE(book.addOrder(sell).ok());
+    Order fok(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::FOK, 10100, 10);
+    auto r = book.addOrder(fok);
+    REQUIRE(r.ok());
+    REQUIRE(r.status == ExecStatus::CanceledUnfilled);
+    REQUIRE_EQ(r.filledQty, 0);
+    REQUIRE_EQ(book.stats().trades, 0u);
+    REQUIRE(book.trades().empty());
+    // resting liquidity untouched
+    double ask = 0;
+    int aq = 0;
+    REQUIRE(book.bestAsk(ask, aq));
+    REQUIRE_EQ(aq, 5);
+}
+
+TEST_CASE(test_fok_fills_when_liquidity_suffices) {
+    OrderBook book(100);
+    Order sell(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 10);
+    REQUIRE(book.addOrder(sell).ok());
+    Order fok(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::FOK, 10100, 10);
+    auto r = book.addOrder(fok);
+    REQUIRE(r.status == ExecStatus::Filled);
+    REQUIRE_EQ(r.filledQty, 10);
+}
+
+TEST_CASE(test_resting_and_filled_are_distinguishable) {
+    // A fully filled aggressive order and a resting order must not report the
+    // same status.
+    OrderBook book(100);
+    Order rest(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    auto rr = book.addOrder(rest);
+    REQUIRE(rr.status == ExecStatus::Resting);
+    REQUIRE_EQ(rr.filledQty, 0);
+
+    Order hit(2, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    auto hr = book.addOrder(hit);
+    REQUIRE(hr.status == ExecStatus::Filled);
+
+    Order partial(3, "09:30:02", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    REQUIRE(book.addOrder(partial).ok());
+    Order takeSome(4, "09:30:03", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 25);
+    auto pr = book.addOrder(takeSome);
+    REQUIRE(pr.status == ExecStatus::Resting); // partially filled, remainder rests
+    REQUIRE_EQ(pr.filledQty, 10);
+}
+
+TEST_CASE(test_market_order_on_empty_book_is_accepted_then_killed) {
+    // Not a reject: the message was fine, there was simply no counterparty.
+    OrderBook book(100);
+    Order mkt(1, "09:30:00", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 10);
+    auto r = book.addOrder(mkt);
+    REQUIRE(r.ok());
+    REQUIRE(r.status == ExecStatus::CanceledUnfilled);
+    REQUIRE(r.cancel == CancelReason::NO_LIQUIDITY);
+    REQUIRE(!book.hasOrder(1)); // a market order must never rest
+}
+
+TEST_CASE(test_reject_never_carries_fills) {
+    // Invariant: status == Rejected implies filledQty == 0.
+    OrderBook book(100);
+    Order bad(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 0);
+    auto r = book.addOrder(bad);
+    REQUIRE(r.status == ExecStatus::Rejected);
+    REQUIRE_EQ(r.filledQty, 0);
+    REQUIRE(r.reject == RejectReason::INVALID_QTY);
+    REQUIRE(r.cancel == CancelReason::NONE);
+}
+
+TEST_CASE(test_market_order_with_risk_disabled_still_reaches_book) {
+    // Regression: riskCheck used to compute a notional price unconditionally
+    // and reject market orders against an empty book even with every limit off.
+    EngineConfig cfg;
+    RiskConfig risk; // all limits disabled
+    MatchingEngine engine(cfg, risk);
+    auto res = engine.processLine("09:30:00 MARKET BUY 10 id=1");
+    REQUIRE(res.status == EventStatus::ACK);
+    REQUIRE(res.exec == ExecStatus::CanceledUnfilled);
+    REQUIRE(res.cancel == CancelReason::NO_LIQUIDITY);
+}
+
+// -------------------------------------------------------- modify / expiry
+
+TEST_CASE(test_modify_priority_retain_on_reduce) {
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order o1(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order o2(2, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    REQUIRE(book.addOrder(o1).ok());
+    REQUIRE(book.addOrder(o2).ok());
+    REQUIRE(book.modifyOrder(1, 10000, 5, "09:30:01").ok());
+    Order sell(3, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE(!book.trades().empty());
+    REQUIRE_EQ(book.trades().back().buyId, 1);
+}
+
+TEST_CASE(test_modify_price_loses_priority) {
+    // Re-pricing must send the order to the back of the new level.
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order o1(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order o2(2, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9900, 10);
+    REQUIRE(book.addOrder(o1).ok());
+    REQUIRE(book.addOrder(o2).ok());
+    REQUIRE(book.modifyOrder(2, 10000, 10, "09:30:01").ok());
+    Order sell(3, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.trades().back().buyId, 1); // original order still ahead
+}
+
+TEST_CASE(test_modify_unknown_id_is_rejected) {
+    OrderBook book(100);
+    auto r = book.modifyOrder(999, 10000, 5, "09:30:00");
+    REQUIRE(r.status == ExecStatus::Rejected);
+    REQUIRE(r.reject == RejectReason::UNKNOWN_ID);
+}
+
+TEST_CASE(test_expiry) {
+    OrderBook book(100);
+    Order o1(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTD, 10000, 10, "", 34200);
+    REQUIRE(book.addOrder(o1).ok());
+    REQUIRE(book.hasOrder(1));
+    book.expireOrders(34200, "09:30:00");
+    REQUIRE(!book.hasOrder(1));
+}
+
+// -------------------------------------------------------------- CSV output
+
+// Records what the book emits. Behaviour that used to need a temporary file to
+// observe is now checked in memory.
+class RecordingSink : public BookEventSink {
+public:
+    explicit RecordingSink(size_t depth = 1) : depth_(depth) {}
+    size_t depthWanted() const override { return depth_; }
+    void onTrade(const TradeEvent& ev) override { trades.push_back(ev); }
+    void onQuote(const QuoteEvent& ev) override {
+        quotes.push_back(ev);
+        if (ev.bids) bidDepth.assign(ev.bids, ev.bids + ev.bidDepth);
+        if (ev.asks) askDepth.assign(ev.asks, ev.asks + ev.askDepth);
+    }
+    std::vector<TradeEvent> trades;
+    std::vector<QuoteEvent> quotes;
+    std::vector<BookLevel> bidDepth, askDepth;
+
+private:
+    size_t depth_;
+};
+
+TEST_CASE(test_book_emits_trade_events) {
+    OrderBook book(100);
+    RecordingSink sink;
+    book.setEventSink(sink);
+    Order s(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order b(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 4);
+    REQUIRE(book.addOrder(s).ok());
+    REQUIRE(book.addOrder(b).ok());
+    REQUIRE_EQ(sink.trades.size(), size_t(1));
+    REQUIRE_EQ(sink.trades[0].priceTicks, Price(10000));
+    REQUIRE_EQ(sink.trades[0].qty, 4);
+    REQUIRE_EQ(sink.trades[0].buyId, 2);
+    REQUIRE_EQ(sink.trades[0].sellId, 1);
+}
+
+TEST_CASE(test_book_emits_quote_events_with_depth) {
+    OrderBook book(100);
+    RecordingSink sink(3);
+    book.setEventSink(sink);
+    Order b1(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order b2(2, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9900, 20);
+    Order a1(3, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 30);
+    REQUIRE(book.addOrder(b1).ok());
+    REQUIRE(book.addOrder(b2).ok());
+    REQUIRE(book.addOrder(a1).ok());
+    REQUIRE(!sink.quotes.empty());
+    const auto& q = sink.quotes.back();
+    REQUIRE(q.hasBid);
+    REQUIRE(q.hasAsk);
+    REQUIRE_EQ(q.bidPriceTicks, Price(10000));
+    REQUIRE_EQ(q.askPriceTicks, Price(10100));
+    // Depth is ordered best-first.
+    REQUIRE_EQ(sink.bidDepth[0].priceTicks, Price(10000));
+    REQUIRE_EQ(sink.bidDepth[1].priceTicks, Price(9900));
+    REQUIRE_EQ(sink.bidDepth[1].qty, 20);
+}
+
+TEST_CASE(test_book_without_sink_does_no_work) {
+    // A book with no sink must still match correctly.
+    OrderBook book(100);
+    Order s(1, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order b(2, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    REQUIRE(book.addOrder(s).ok());
+    REQUIRE(book.addOrder(b).status == ExecStatus::Filled);
+    REQUIRE_EQ(book.stats().trades, 1u);
+}
+
+TEST_CASE(test_trades_and_quotes_csv_headers_match_rows) {
+    // Regression: headers drifted from their row writers and shipped mismatched
+    // columns. CSV is the engine's job now, so this is checked there.
+    const std::string tp = "test_t_hdr.csv", qp = "test_q_hdr.csv";
+    std::remove(tp.c_str());
+    std::remove(qp.c_str());
+    {
+        EngineConfig cfg;
+        cfg.quotesDepth = 3;
+        RiskConfig risk;
+        MatchingEngine engine(cfg, risk);
+        engine.setTradesCsvPath(tp);
+        engine.setQuotesCsvPath(qp);
+        engine.processLine("09:30:00 LIMIT SELL 100.00 10 id=1");
+        engine.processLine("09:30:01 LIMIT BUY 100.00 10 id=2");
+    }
+    for (const auto& path : {tp, qp}) {
+        auto lines = readLines(path);
+        REQUIRE(lines.size() >= 2);
+        REQUIRE_EQ(splitCsv(lines[0]).size(), splitCsv(lines[1]).size());
+        REQUIRE_EQ(splitCsv(lines[0])[0], std::string("seq"));
+        std::remove(path.c_str());
+    }
+}
+
+TEST_CASE(test_events_csv_every_row_has_full_column_count) {
+    // Regression: MODIFY rows emitted 11 fields against a 12-column header, so
+    // new_price landed in the qty column and new_qty was dropped entirely.
+    // Auction rows emitted only 7.
+    const std::string path = "test_events_cols.csv";
+    std::remove(path.c_str());
+    {
+        EngineConfig cfg;
+        RiskConfig risk;
+        MatchingEngine engine(cfg, risk);
+        engine.setEventsCsvPath(path);
+        engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1");
+        engine.processLine("09:30:01 MODIFY id=1 price=99.50 qty=7");
+        engine.processLine("09:30:02 CANCEL id=1");
+        engine.processLine("09:30:03 AUCTION_OPEN symbol=DEFAULT");
+        engine.processLine("09:30:04 AUCTION_CLOSE symbol=DEFAULT");
+        engine.processLine("this is not a valid order line");
+        engine.processLine("09:30:05 LIMIT BUY 100.00 5 id=2 tif=IOC");
+    }
+    auto lines = readLines(path);
+    REQUIRE(lines.size() > 6);
+    const size_t want = splitCsv(lines[0]).size();
+    REQUIRE_EQ(want, size_t(12));
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (splitCsv(lines[i]).size() != want) {
+            throw std::runtime_error("events.csv row " + std::to_string(i) + " has " +
+                                     std::to_string(splitCsv(lines[i]).size()) + " fields, want " +
+                                     std::to_string(want) + ": " + lines[i]);
+        }
+    }
+
+    // The MODIFY row must carry new_price/new_qty in the LAST two columns.
+    bool sawModify = false;
+    for (const auto& l : lines) {
+        auto f = splitCsv(l);
+        if (f[3] == "MODIFY") {
+            sawModify = true;
+            REQUIRE_EQ(f[10], std::string("99.50")); // new_price
+            REQUIRE_EQ(f[11], std::string("7"));     // new_qty
+            REQUIRE_EQ(f[9], std::string(""));       // qty stays empty
+        }
+    }
+    REQUIRE(sawModify);
+    std::remove(path.c_str());
+}
+
+TEST_CASE(test_unfilled_ioc_emits_terminal_cancel_row) {
+    // A drop-copy consumer must be able to see that the order evaporated.
+    const std::string path = "test_events_term.csv";
+    std::remove(path.c_str());
+    {
+        EngineConfig cfg;
+        RiskConfig risk;
+        MatchingEngine engine(cfg, risk);
+        engine.setEventsCsvPath(path);
+        engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1 tif=IOC");
+    }
+    auto lines = readLines(path);
+    bool sawAdd = false, sawTerminalCancel = false;
+    for (const auto& l : lines) {
+        auto f = splitCsv(l);
+        if (f[3] == "ADD") {
+            sawAdd = true;
+            REQUIRE_EQ(f[4], std::string("ACK"));
+        }
+        if (f[3] == "CANCEL") {
+            sawTerminalCancel = true;
+            REQUIRE_EQ(f[5], std::string("NO_LIQUIDITY"));
+            REQUIRE_EQ(f[9], std::string("10"));
+        } // killed qty
+    }
+    REQUIRE(sawAdd);
+    REQUIRE(sawTerminalCancel);
+    std::remove(path.c_str());
+}
+
+TEST_CASE(test_price_formatting_is_exact_and_locale_free) {
+    REQUIRE_EQ(formatPrice(10025, 100, 2), std::string("100.25"));
+    REQUIRE_EQ(formatPrice(10000, 100, 2), std::string("100.00"));
+    REQUIRE_EQ(formatPrice(1, 100, 2), std::string("0.01"));
+    REQUIRE_EQ(formatPrice(1002500, 10000, 4), std::string("100.2500"));
+    REQUIRE_EQ(decimalsForTickScale(100), 2);
+    REQUIRE_EQ(decimalsForTickScale(10000), 4);
+    // no trailing 6-decimal padding
+    REQUIRE(formatPrice(10025, 100, 2).find("100.250000") == std::string::npos);
+}
+
+// ---------------------------------------------------------------- parsing
+
+TEST_CASE(test_parser_basic) {
+    EventParser p(100);
+    auto r = p.parseLine("09:30:00 LIMIT BUY 100.25 50 id=123 tif=GTC symbol=ABC owner=me", 1);
+    REQUIRE(r.ok);
+    REQUIRE(r.event.type == EventType::ADD);
+    REQUIRE_EQ(r.event.order.id, 123);
+    REQUIRE(r.event.order.side == OrderSide::BUY);
+    REQUIRE_EQ(r.event.symbol, std::string("ABC"));
+}
+
+TEST_CASE(test_parser_compact_csv) {
+    EventParser p(100);
+    auto r = p.parseLine("A,09:30:00,7,SELL,100.50,25,GTC,ABC,me", 1);
+    REQUIRE(r.ok);
+    REQUIRE(r.event.type == EventType::ADD);
+    REQUIRE_EQ(r.event.order.id, 7);
+    REQUIRE(r.event.order.side == OrderSide::SELL);
+    REQUIRE_EQ(r.event.order.priceTicks, Price(10050));
+    REQUIRE_EQ(r.event.symbol, std::string("ABC"));
+
+    auto x = p.parseLine("X,09:30:01,7,ABC", 2);
+    REQUIRE(x.ok);
+    REQUIRE(x.event.type == EventType::CANCEL);
+    REQUIRE_EQ(x.event.targetId, 7);
+}
+
+TEST_CASE(test_parser_rejects_malformed_id) {
+    // Regression: a non-numeric id= was silently ignored on the ADD path and
+    // the order got an auto-assigned id, while CANCEL/MODIFY rejected it.
+    EventParser p(100);
+    auto r = p.parseLine("09:30:00 LIMIT BUY 100.00 10 id=abc", 1);
+    REQUIRE(!r.ok);
+    REQUIRE(r.reason == RejectReason::MALFORMED);
+}
+
+TEST_CASE(test_parser_fuzz_random_bytes) {
+    EventParser p(100);
+    std::mt19937 rng(123);
+    std::uniform_int_distribution<int> lenDist(0, 50);
+    std::uniform_int_distribution<int> charDist(32, 126);
+    for (int i = 0; i < 2000; ++i) {
+        int len = lenDist(rng);
+        std::string s;
+        s.reserve(static_cast<size_t>(len));
+        for (int j = 0; j < len; ++j)
+            s.push_back(static_cast<char>(charDist(rng)));
+        auto r = p.parseLine(s, static_cast<uint64_t>(i + 1));
+        // A parse must never claim success without producing a usable event.
+        if (r.ok) REQUIRE(r.event.seq == static_cast<uint64_t>(i + 1));
+    }
+}
+
+TEST_CASE(test_parser_fuzz_structured_mutations) {
+    // Mutating a valid line is far more likely to reach deep parser paths than
+    // uniform random bytes.
+    EventParser p(100);
+    std::mt19937 rng(9);
+    const std::string base = "09:30:00 LIMIT BUY 100.25 50 id=123 tif=GTD gtd=15:45:00 peak=10 peg=MID";
+    std::uniform_int_distribution<int> charDist(32, 126);
+    for (int i = 0; i < 2000; ++i) {
+        std::string s = base;
+        std::uniform_int_distribution<size_t> posDist(0, s.size() - 1);
+        int edits = 1 + (i % 4);
+        for (int e = 0; e < edits; ++e)
+            s[posDist(rng)] = static_cast<char>(charDist(rng));
+        (void)p.parseLine(s, static_cast<uint64_t>(i + 1));
+    }
+}
+
+// ---------------------------------------------------------------- backends
+
+TEST_CASE(test_flat_backend_basic) {
+    OrderBook book(100, BookBackend::FLAT);
+    Order buy(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order sell(2, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    REQUIRE(book.addOrder(buy).ok());
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.stats().trades, 1u);
+}
+
+TEST_CASE(test_ladder_backend_basic) {
+    OrderBook book(100, BookBackend::LADDER, 9900, 10100);
+    Order buy(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order sell(2, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 5);
+    REQUIRE(book.addOrder(buy).ok());
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.stats().trades, 1u);
+}
+
+TEST_CASE(test_ladder_rejects_out_of_range_price) {
+    OrderBook book(100, BookBackend::LADDER, 9900, 10100);
+    Order tooHigh(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 20000, 10);
+    auto r = book.addOrder(tooHigh);
+    REQUIRE(r.status == ExecStatus::Rejected);
+    REQUIRE(r.reject == RejectReason::INVALID_PRICE);
+}
+
+TEST_CASE(test_ladder_refuses_absurd_range) {
+    // Regression: the tick span was cast to int with no guard, so a wide range
+    // at a fine tick scale overflowed and then indexed out of bounds.
+    bool threw = false;
+    try {
+        OrderBook book(10000, BookBackend::LADDER, 0, 40'000'000'000LL);
+        (void)book;
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    REQUIRE(threw);
+}
+
+TEST_CASE(test_backends_agree) {
+    // The three backends must produce identical trades for identical input.
+    auto run = [](BookBackend backend) {
+        OrderBook book(100, backend, 9000, 11000);
+        book.setKeepTrades(true);
+        std::mt19937 rng(7);
+        std::uniform_int_distribution<int> pxD(9900, 10100), qtyD(1, 50), sideD(0, 1);
+        int id = 1;
+        for (int i = 0; i < 3000; ++i) {
+            Order o(id++, "09:30:00", sideD(rng) ? OrderSide::BUY : OrderSide::SELL, OrderType::LIMIT,
+                    TimeInForce::GTC, pxD(rng), qtyD(rng));
+            (void)book.addOrder(o);
+        }
+        std::vector<std::string> out;
+        for (const auto& t : book.trades()) {
+            out.push_back(std::to_string(t.priceTicks) + ":" + std::to_string(t.quantity) + ":" +
+                          std::to_string(t.buyId) + ":" + std::to_string(t.sellId));
+        }
+        return out;
+    };
+    auto m = run(BookBackend::MAP);
+    REQUIRE(!m.empty());
+    REQUIRE(run(BookBackend::FLAT) == m);
+    REQUIRE(run(BookBackend::LADDER) == m);
+}
+
+// Runs against all three backends. The ladder's occupancy bitmap, summary
+// layer, active count and cached best index are checked by its validate(); a
+// desync there corrupts lookups silently rather than failing, so it needs to be
+// exercised under churn, not just on a two-order book.
+static void invariantsUnderLoad(BookBackend backend) {
+    OrderBook book(100, backend, 9000, 11000);
+    std::mt19937 rng(11);
+    std::uniform_int_distribution<int> pxD(9900, 10100), qtyD(1, 50), sideD(0, 1), opD(0, 9);
+    std::vector<int> live;
+    int id = 1;
+    for (int i = 0; i < 5000; ++i) {
+        int op = opD(rng);
+        if (op < 6 || live.empty()) {
+            Order o(id++, "09:30:00", sideD(rng) ? OrderSide::BUY : OrderSide::SELL, OrderType::LIMIT,
+                    TimeInForce::GTC, pxD(rng), qtyD(rng));
+            if (book.addOrder(o).ok() && book.hasOrder(o.id)) live.push_back(o.id);
+        } else if (op < 8) {
+            size_t k = rng() % live.size();
+            book.cancelOrder(live[k], "");
+            live[k] = live.back();
+            live.pop_back();
+        } else {
+            size_t k = rng() % live.size();
+            if (!book.modifyOrder(live[k], pxD(rng), qtyD(rng), "").ok()) {
+                live[k] = live.back();
+                live.pop_back();
+            }
+        }
+        if (i % 500 == 0) {
+            std::string err;
+            if (!book.checkInvariants(&err)) throw std::runtime_error("invariant: " + err);
+        }
+    }
+    std::string err;
+    if (!book.checkInvariants(&err)) throw std::runtime_error("invariant: " + err);
+}
+
+// ------------------------------------------------------------- pegging
+
+TEST_CASE(test_peg_primary_tracks_own_side) {
+    // A PRIMARY-pegged buy sits at the best bid and follows it.
+    OrderBook book(100);
+    Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 10);
+    REQUIRE(book.addOrder(bid).ok());
+    REQUIRE(book.addOrder(ask).ok());
+
+    Order pegged(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1, 0,
+                 PegType::PRIMARY, 0);
+    REQUIRE(book.addOrder(pegged).ok());
+    double b = 0;
+    int bq = 0;
+    REQUIRE(book.bestBid(b, bq));
+    REQUIRE_EQ(bq, 15); // pegged order joined the best bid
+
+    // Improve the bid; the pegged order must follow it up.
+    Order better(4, "09:30:02", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10050, 1);
+    REQUIRE(book.addOrder(better).ok());
+    REQUIRE(book.bestBid(b, bq));
+    REQUIRE_EQ(bq, 6); // the 1 that improved plus the 5 that followed
+
+    std::string err;
+    if (!book.checkInvariants(&err)) throw std::runtime_error("invariant: " + err);
+}
+
+TEST_CASE(test_peg_mid_sits_between_touches) {
+    OrderBook book(100);
+    Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 10);
+    REQUIRE(book.addOrder(bid).ok());
+    REQUIRE(book.addOrder(ask).ok());
+
+    Order pegged(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1, 0,
+                 PegType::MID, 0);
+    auto r = book.addOrder(pegged);
+    REQUIRE(r.ok());
+    REQUIRE(r.status == ExecStatus::Resting);
+    double b = 0;
+    int bq = 0;
+    REQUIRE(book.bestBid(b, bq));
+    REQUIRE(b > 100.00 && b < 101.00); // strictly inside the spread
+    REQUIRE_EQ(bq, 5);
+}
+
+TEST_CASE(test_peg_without_reference_is_rejected) {
+    // No opposite side to peg against: this is a pre-book validation failure,
+    // so it is a reject rather than an execution outcome.
+    OrderBook book(100);
+    Order pegged(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1, 0,
+                 PegType::MID, 0);
+    auto r = book.addOrder(pegged);
+    REQUIRE(r.status == ExecStatus::Rejected);
+    REQUIRE(r.reject == RejectReason::INVALID_PEG);
+    REQUIRE_EQ(r.filledQty, 0);
+}
+
+TEST_CASE(test_peg_on_market_order_is_rejected) {
+    OrderBook book(100);
+    Order o(1, "09:30:00", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 5, "", -1, 0,
+            PegType::MID, 0);
+    REQUIRE(book.addOrder(o).reject == RejectReason::INVALID_PEG);
+}
+
+TEST_CASE(test_pegged_order_cancels_cleanly) {
+    // Cancelling a pegged order must drop it from the peg tracking set too,
+    // otherwise later repricing walks a stale id.
+    OrderBook book(100);
+    Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10100, 10);
+    REQUIRE(book.addOrder(bid).ok());
+    REQUIRE(book.addOrder(ask).ok());
+    Order pegged(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1, 0,
+                 PegType::MID, 0);
+    REQUIRE(book.addOrder(pegged).ok());
+    REQUIRE(book.cancelOrder(3, "09:30:02").ok());
+    REQUIRE(!book.hasOrder(3));
+
+    // Move the book around; a stale peg entry would surface here.
+    REQUIRE(book.cancelOrder(1, "09:30:03").ok());
+    Order more(4, "09:30:04", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9990, 7);
+    REQUIRE(book.addOrder(more).ok());
+    std::string err;
+    if (!book.checkInvariants(&err)) throw std::runtime_error("invariant: " + err);
+}
+
+TEST_CASE(test_invariants_hold_under_random_load) {
+    invariantsUnderLoad(BookBackend::MAP);
+}
+
+TEST_CASE(test_invariants_hold_under_random_load_flat) {
+    invariantsUnderLoad(BookBackend::FLAT);
+}
+
+TEST_CASE(test_invariants_hold_under_random_load_ladder) {
+    invariantsUnderLoad(BookBackend::LADDER);
+}
+
+// ----------------------------------------------------- iceberg / auction
+
+TEST_CASE(test_iceberg_refresh) {
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    Order buy(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10, "", -1, 4);
+    REQUIRE(book.addOrder(buy).ok());
+    Order sell(2, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 6);
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.stats().trades, 2u);
+    double bid = 0;
+    int bq = 0;
+    REQUIRE(book.bestBid(bid, bq));
+    REQUIRE_EQ(bq, 2);
+}
+
+TEST_CASE(test_auction_call) {
+    OrderBook book(100);
+    book.setKeepTrades(true);
+    book.setAuctionMode(true);
+    Order buy(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+    Order sell(2, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 9900, 5);
+    REQUIRE(book.addOrder(buy).ok());
+    REQUIRE(book.addOrder(sell).ok());
+    REQUIRE_EQ(book.stats().trades, 0u);
+    int exec = book.runAuction("09:30:02");
+    REQUIRE_EQ(exec, 5);
+    REQUIRE_EQ(book.stats().trades, 1u);
+    double bid = 0;
+    int bq = 0;
+    REQUIRE(book.bestBid(bid, bq));
+    REQUIRE_EQ(bq, 5);
+}
+
+TEST_CASE(test_auction_rejects_ioc_and_market) {
+    OrderBook book(100);
+    book.setAuctionMode(true);
+    Order ioc(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::IOC, 10000, 10);
+    REQUIRE(book.addOrder(ioc).reject == RejectReason::INVALID_AUCTION);
+    Order mkt(2, "09:30:00", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 10);
+    REQUIRE(book.addOrder(mkt).reject == RejectReason::INVALID_AUCTION);
+}
+
+// -------------------------------------------------------------- risk / STP
+
+TEST_CASE(test_risk_max_qty) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.maxQty = 5;
+    MatchingEngine engine(cfg, risk);
+    auto res = engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1");
+    REQUIRE(res.status == EventStatus::REJECT);
+    REQUIRE(res.reason == RejectReason::RISK_MAX_QTY);
+}
+
+TEST_CASE(test_self_trade_prevention) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.selfTradePrevention = true;
+    MatchingEngine engine(cfg, risk);
+    REQUIRE(engine.processLine("09:30:00 LIMIT SELL 100.00 10 id=1 owner=A").status == EventStatus::ACK);
+    auto r = engine.processLine("09:30:01 LIMIT BUY 100.00 10 id=2 owner=A");
+    REQUIRE(r.status == EventStatus::REJECT);
+    REQUIRE(r.reason == RejectReason::SELF_TRADE);
+}
+
+TEST_CASE(test_rejected_event_never_reports_accepted_exec) {
+    // A REJECT must carry exec == Rejected. Several admission checks used to
+    // build the result by aggregate init and leave exec at its Accepted default.
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.maxQty = 5;
+    MatchingEngine engine(cfg, risk);
+    auto r = engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1");
+    REQUIRE(r.status == EventStatus::REJECT);
+    REQUIRE(r.exec == ExecStatus::Rejected);
+    REQUIRE_EQ(r.filledQty, 0);
+
+    // Same for a parse failure and for an unknown-id cancel.
+    auto p = engine.processLine("not a valid line at all");
+    REQUIRE(p.status == EventStatus::REJECT);
+    REQUIRE(p.exec == ExecStatus::Rejected);
+    auto c = engine.processLine("09:30:01 CANCEL id=999");
+    REQUIRE(c.status == EventStatus::REJECT);
+    REQUIRE(c.exec == ExecStatus::Rejected);
+}
+
+TEST_CASE(test_book_otr_honours_min_trades) {
+    // --otr-min-trades applied only to the per-owner limit, so the same flag
+    // meant different things depending on which OTR limit was configured.
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.maxOtr = 1.0;
+    risk.minTradesForOtr = 100; // far above what this feed will reach
+    MatchingEngine engine(cfg, risk);
+    REQUIRE(engine.processLine("09:30:00 LIMIT SELL 100.00 10 id=1").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:01 LIMIT BUY 100.00 10 id=2").status == EventStatus::ACK);
+    // One trade has happened and the order/trade ratio exceeds 1.0, but the
+    // minimum-trades threshold is not met, so OTR must not fire yet.
+    auto r = engine.processLine("09:30:02 LIMIT BUY 99.00 10 id=3");
+    REQUIRE(r.status == EventStatus::ACK);
+    REQUIRE(r.reason == RejectReason::NONE);
+}
+
+TEST_CASE(test_risk_price_band) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.priceBandPct = 0.10; // +/-10% around the reference
+    MatchingEngine engine(cfg, risk);
+    // Establish a reference price via a trade.
+    REQUIRE(engine.processLine("09:30:00 LIMIT SELL 100.00 10 id=1").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:01 LIMIT BUY 100.00 10 id=2").status == EventStatus::ACK);
+    // Inside the band.
+    REQUIRE(engine.processLine("09:30:02 LIMIT BUY 95.00 10 id=3").status == EventStatus::ACK);
+    // Outside it.
+    auto r = engine.processLine("09:30:03 LIMIT BUY 50.00 10 id=4");
+    REQUIRE(r.status == EventStatus::REJECT);
+    REQUIRE(r.reason == RejectReason::RISK_PRICE_BAND);
+}
+
+TEST_CASE(test_risk_max_notional) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.maxNotional = 1000.0;
+    MatchingEngine engine(cfg, risk);
+    REQUIRE(engine.processLine("09:30:00 LIMIT BUY 100.00 5 id=1").status == EventStatus::ACK); // 500
+    auto r = engine.processLine("09:30:01 LIMIT BUY 100.00 50 id=2");                           // 5000
+    REQUIRE(r.status == EventStatus::REJECT);
+    REQUIRE(r.reason == RejectReason::RISK_MAX_NOTIONAL);
+}
+
+TEST_CASE(test_day_order_expires_at_session_end) {
+    EngineConfig cfg;
+    cfg.sessionEnd = "16:00:00";
+    RiskConfig risk;
+    MatchingEngine engine(cfg, risk);
+    REQUIRE(engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1 tif=DAY").status == EventStatus::ACK);
+    OrderBook* book = engine.findBook("DEFAULT");
+    REQUIRE(book != nullptr);
+    REQUIRE(book->hasOrder(1));
+    // An event at the close must sweep it.
+    engine.processLine("16:00:00 LIMIT SELL 200.00 1 id=2");
+    REQUIRE(!book->hasOrder(1));
+}
+
+TEST_CASE(test_day_order_rejected_without_session_end) {
+    EngineConfig cfg;
+    cfg.sessionEnd = "not a time";
+    RiskConfig risk;
+    MatchingEngine engine(cfg, risk);
+    auto r = engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1 tif=DAY");
+    REQUIRE(r.status == EventStatus::REJECT);
+    REQUIRE(r.reason == RejectReason::SESSION_END_INVALID);
+}
+
+TEST_CASE(test_owner_otr) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    risk.maxOtrOwner = 1.0;
+    risk.minTradesForOtr = 1;
+    MatchingEngine engine(cfg, risk);
+    auto r1 = engine.processLine("09:30:00 LIMIT BUY 100.00 10 id=1 owner=A");
+    REQUIRE(r1.status == EventStatus::ACK);
+    auto r2 = engine.processLine("09:30:01 LIMIT SELL 100.00 10 id=2 owner=B");
+    REQUIRE(r2.status == EventStatus::ACK);
+    auto r3 = engine.processLine("09:30:02 LIMIT BUY 99.00 10 id=3 owner=A");
+    REQUIRE(r3.status == EventStatus::REJECT);
+    REQUIRE(r3.reason == RejectReason::RISK_OTR_OWNER);
+}
+
+// ------------------------------------------------------------------ SPSC
+
+TEST_CASE(test_spsc_queue_preserves_order_across_threads) {
+    SpscQueue<int> q(1024);
+    const int N = 200000;
+    std::thread producer([&] {
+        for (int i = 0; i < N; ++i) {
+            while (!q.tryPush(int(i)))
+                std::this_thread::yield();
+        }
+        q.close();
+    });
+    int expect = 0, v = 0;
+    bool ordered = true;
+    for (;;) {
+        const bool closed = q.closed();
+        if (q.tryPop(v)) {
+            if (v != expect++) ordered = false;
+        } else if (closed) {
+            break;
+        }
+    }
+    producer.join();
+    REQUIRE(ordered);
+    REQUIRE(!q.tryPush(1));
+    REQUIRE_EQ(expect, N);
+}
+
+TEST_CASE(test_incoming_iceberg_only_hides_resting_volume) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9900, 10100);
+        Order ask(1, "", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10000, 7);
+        Order bid(2, "", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 12, "", -1, 3);
+        REQUIRE(book.addOrder(ask).ok());
+        REQUIRE_EQ(book.addOrder(bid).filledQty, 7);
+        double px = 0;
+        int qty = 0;
+        REQUIRE(book.bestBid(px, qty));
+        REQUIRE_EQ(qty, 3);
+        Order sweep(3, "", OrderSide::SELL, OrderType::MARKET, TimeInForce::FOK, 0, 5);
+        REQUIRE_EQ(book.addOrder(sweep).filledQty, 5);
+        REQUIRE(!book.hasOrder(2));
+        REQUIRE(book.checkInvariants());
+    }
+}
+
+TEST_CASE(test_fok_checks_total_before_trading_any_peak) {
+    MatchingEngine engine({}, {});
+    engine.processLine("09:30:00 LIMIT SELL 100 5 id=1");
+    auto r = engine.processLine("09:30:01 LIMIT BUY 100 6 id=2 peak=2 tif=FOK");
+    REQUIRE_EQ(r.filledQty, 0);
+    REQUIRE_EQ(r.canceledQty, 6);
+    REQUIRE_EQ(engine.findBook("DEFAULT")->stats().trades, 0u);
+}
+
+TEST_CASE(test_increase_loses_fifo_priority) {
+    MatchingEngine engine({}, {});
+    engine.setKeepTrades(true);
+    engine.processLine("09:30:00 LIMIT BUY 100 1 id=1");
+    engine.processLine("09:30:01 LIMIT BUY 100 1 id=2");
+    engine.processLine("09:30:02 MODIFY id=1 price=100 qty=5");
+    engine.processLine("09:30:03 MARKET SELL 1 id=3");
+    REQUIRE_EQ(engine.findBook("DEFAULT")->trades().at(0).buyId, 2);
+}
+
+TEST_CASE(test_replacement_risk_is_checked_before_removal) {
+    RiskConfig risk;
+    risk.maxQty = 10;
+    risk.selfTradePrevention = true;
+    MatchingEngine engine({}, risk);
+    engine.processLine("09:30:00 LIMIT BUY 99 5 id=1 owner=A");
+    engine.processLine("09:30:01 LIMIT SELL 100 5 id=2 owner=A");
+    REQUIRE(engine.processLine("09:30:02 MODIFY id=1 price=99 qty=11").reason ==
+            RejectReason::RISK_MAX_QTY);
+    REQUIRE(engine.processLine("09:30:03 MODIFY id=1 price=100 qty=5").reason ==
+            RejectReason::SELF_TRADE);
+    REQUIRE_EQ(engine.processLine("09:30:04 MARKET SELL 10 owner=B").filledQty, 5);
+}
+
+TEST_CASE(test_modify_iceberg_preserves_reserve_and_reports_fills) {
+    MatchingEngine engine({}, {});
+    engine.processLine("09:30:00 LIMIT BUY 99 10 id=1 peak=2");
+    engine.processLine("09:30:01 LIMIT SELL 100 3 id=2");
+    REQUIRE_EQ(engine.processLine("09:30:02 MODIFY id=1 price=100 qty=10").filledQty, 3);
+    REQUIRE_EQ(engine.processLine("09:30:03 MARKET SELL 10").filledQty, 7);
+}
+
+TEST_CASE(test_no_execution_during_auction_modify) {
+    MatchingEngine engine({}, {});
+    engine.processLine("09:30:00 AUCTION_OPEN");
+    engine.processLine("09:30:01 LIMIT BUY 99 5 id=1");
+    engine.processLine("09:30:02 LIMIT SELL 100 5 id=2");
+    engine.processLine("09:30:03 MODIFY id=1 price=101 qty=5");
+    auto* book = engine.findBook("DEFAULT");
+    REQUIRE_EQ(book->stats().trades, 0u);
+    engine.processLine("09:30:04 AUCTION_CLOSE");
+    REQUIRE_EQ(book->stats().trades, 1u);
+}
+
+TEST_CASE(test_expired_on_arrival) {
+    MatchingEngine engine({}, {});
+    REQUIRE(engine.processLine("12:00:00 LIMIT BUY 1 1 tif=GTD gtd=12:00:00").reason ==
+            RejectReason::INVALID_GTD);
+    REQUIRE(engine.processLine("16:00:00 LIMIT BUY 1 1 tif=DAY").reason ==
+            RejectReason::SESSION_END_INVALID);
+}
+
+TEST_CASE(test_peg_uses_unpegged_reference_for_risk_and_repricing) {
+    RiskConfig risk;
+    risk.maxNotional = 1010;
+    MatchingEngine engine({}, risk);
+    engine.processLine("09:30:00 LIMIT BUY 100 1 id=1");
+    engine.processLine("09:30:01 LIMIT SELL 104 1 id=2");
+    REQUIRE(engine.processLine("09:30:02 LIMIT BUY 0 10 peg=MID").reason ==
+            RejectReason::RISK_MAX_NOTIONAL);
+    REQUIRE(engine.processLine("09:30:03 LIMIT BUY 0 2 peg=MID").status == EventStatus::ACK);
+    engine.processLine("09:30:04 LIMIT BUY 90 1 id=9");
+    double bid = 0;
+    int qty = 0;
+    REQUIRE(engine.findBook("DEFAULT")->bestBid(bid, qty));
+    REQUIRE_EQ(bid, 102.0);
+}
+
+TEST_CASE(test_parser_boundaries) {
+    EventParser parser(100);
+    REQUIRE(!parser.parseLine("25:30:00 LIMIT BUY 100 1", 8).ok);
+    REQUIRE(!parser.parseLine("X,09:30:01bad,1", 9).ok);
+    REQUIRE(parser.parseLine("O,09:30:00", 1).ok);
+    REQUIRE(parser.parseLine("C,09:30:01", 2).ok);
+    REQUIRE(!parser.parseLine("ADD,09:30:00,1,BUY,100,1", 3).ok);
+    REQUIRE(!parser.parseLine("09:30:00 LIMIT SELL nan 1 peg=MID", 4).ok);
+    REQUIRE(!parser.parseLine("09:30:00 LIMIT SELL 100 1 symbol=A,B", 5).ok);
+    REQUIRE(!parser.parseLine("09:30:00 LIMIT SELL 100 1 tif=GTD gtd=09:31:00bad", 6).ok);
+    REQUIRE_EQ(parser.parseLine("09:30:00 LIMIT BUY 1.005 5", 7).event.order.priceTicks, 101);
+}
+
+int main() {
+    int passed = 0;
+    std::vector<std::string> failures;
+    for (const auto& t : registry()) {
+        try {
+            t.fn();
+            ++passed;
+        } catch (const std::exception& e) {
+            failures.push_back(std::string(t.name) + ": " + e.what());
+        } catch (...) {
+            failures.push_back(std::string(t.name) + ": unknown exception");
+        }
+    }
+    for (const auto& f : failures)
+        std::cerr << "[FAIL] " << f << "\n";
+    const size_t total = registry().size();
+    std::cout << "[tests] " << passed << "/" << total << " passed\n";
+    return (static_cast<size_t>(passed) == total) ? 0 : 1;
+}

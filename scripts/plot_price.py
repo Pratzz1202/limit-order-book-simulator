@@ -1,15 +1,22 @@
 import argparse, os, sys
-import pandas as pd
-import matplotlib.pyplot as plt
+
+from lobtools import init_matplotlib_cache
+
+init_matplotlib_cache()
+import pandas as pd  # noqa: E402
+import matplotlib  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--quotes", default="data/quotes.csv")
 parser.add_argument("--trades", default="data/trades.csv")
 parser.add_argument("--out",    default="data/plots/price_over_time.png")
 parser.add_argument("--no-show", action="store_true")
+parser.add_argument("--symbol", default="")
 args = parser.parse_args()
 
-os.makedirs(os.path.dirname(args.out), exist_ok=True)
+os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
 if not os.path.exists(args.quotes):
     print(f"[plot_price] quotes not found: {args.quotes}", file=sys.stderr); sys.exit(1)
@@ -19,10 +26,16 @@ if not os.path.exists(args.trades):
 q = pd.read_csv(args.quotes)
 t = pd.read_csv(args.trades)
 
-print(f"[plot_price] quotes={len(q)} rows, trades={len(t)} rows, non-NaN mids={(~q.get('mid', pd.Series([])).isna()).sum() if 'mid' in q else 0}")
+if args.symbol and "symbol" in q.columns:
+    q = q[q["symbol"] == args.symbol]
+if args.symbol and "symbol" in t.columns:
+    t = t[t["symbol"] == args.symbol]
 
-q["i"] = range(len(q))
-t["i"] = range(len(t))
+mids = int(q["mid"].notna().sum()) if "mid" in q.columns else 0
+print(f"[plot_price] quotes={len(q)} rows, trades={len(t)} rows, non-NaN mids={mids}")
+
+q["i"] = q["seq"] if "seq" in q.columns else range(len(q))
+t["i"] = t["seq"] if "seq" in t.columns else range(len(t))
 
 plt.figure()
 if "best_bid" in q.columns and len(q):
@@ -40,7 +53,6 @@ plt.xlabel("event index")
 plt.ylabel("price")
 plt.legend()
 plt.tight_layout()
-os.makedirs(os.path.dirname(args.out), exist_ok=True)
 plt.savefig(args.out, dpi=160)
 print(f"[plot_price] saved -> {args.out}")
 if not args.no_show:

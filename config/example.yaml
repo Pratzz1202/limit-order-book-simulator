@@ -1,0 +1,17 @@
+input: data/synth_orders.txt
+backend: ladder
+ladder_auto: true
+ladder_pad: 0.05
+tick_scale: 100
+threads: 4
+io_mode: sharded
+order_pool_orders: 400000
+async_io: true
+async_io_capacity: 131072
+quotes_all: true
+quotes_depth: 5
+progress_every: 1000000
+queue_policy: block
+run_meta: data/run_meta.json
+max_otr_owner: 0
+otr_min_trades: 1

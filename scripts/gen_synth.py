@@ -7,12 +7,21 @@ p.add_argument("--out", default="data/synth_orders.txt")
 args = p.parse_args()
 
 random.seed(args.seed)
-os.makedirs(os.path.dirname(args.out), exist_ok=True)
+# dirname("out.txt") is "", and makedirs("") raises FileNotFoundError.
+_outdir = os.path.dirname(args.out)
+if _outdir:
+    os.makedirs(_outdir, exist_ok=True)
 
 px = 10000  # integer cents (100.00)
 with open(args.out, "w") as f:
     for i in range(1, args.n+1):
-        hh, mm, ss = 9, 30 + (i // 3600), (i % 60)
+        # Advance time from 09:30:00 with proper HH:MM:SS rollover
+        total_seconds = i
+        base_seconds = 9 * 3600 + 30 * 60
+        t = base_seconds + total_seconds
+        hh = (t // 3600) % 24
+        mm = (t % 3600) // 60
+        ss = t % 60
         ts = f"{hh:02d}:{mm:02d}:{ss:02d}"
 
         r = random.random()

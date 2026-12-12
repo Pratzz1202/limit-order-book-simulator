@@ -5,29 +5,113 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-file(GLOB SRC_FILES CONFIGURE_DEPENDS "src/*.cpp")
-add_executable(orderbook_simulator ${SRC_FILES})
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Debug)
-endif()
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-  target_compile_options(orderbook_simulator PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_link_options(orderbook_simulator PRIVATE -fsanitize=address,undefined)
-endif()
-
-target_include_directories(orderbook_simulator PRIVATE
-  ${CMAKE_SOURCE_DIR}/include
+# Explicit source list. A CONFIGURE_DEPENDS glob costs a filesystem scan on
+# every build and silently changes what gets compiled when a stray .cpp appears.
+add_library(orderbook_core
+  # domain: the model. Depends on nothing else in this project.
+  src/domain/order.cpp
+  src/domain/orderbook.cpp
+  # feed: input decoding
+  src/feed/parser.cpp
+  # app: policy -- risk, routing, session
+  src/app/engine.cpp
+  src/app/risk_engine.cpp
+  # io: formats and transports
+  src/io/async_writer.cpp
+  src/io/csv_book_sink.cpp
+  # runtime: process concerns
+  src/runtime/cli_args.cpp
+  src/runtime/run_meta.cpp
+  src/runtime/sharded_runner.cpp
+  src/runtime/thread_utils.cpp
 )
 
-target_compile_options(orderbook_simulator PRIVATE -O3 -march=native -DNDEBUG)
+target_include_directories(orderbook_core PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
 
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
-    target_link_libraries(orderbook_simulator stdc++fs)
+find_package(Threads REQUIRED)
+# PUBLIC: every consumer of this static library needs the thread runtime too.
+target_link_libraries(orderbook_core PUBLIC Threads::Threads)
+
+find_library(NUMA_LIB numa)
+find_path(NUMA_INCLUDE numa.h)
+if(NUMA_LIB AND NUMA_INCLUDE)
+  target_include_directories(orderbook_core PRIVATE ${NUMA_INCLUDE})
+  target_compile_definitions(orderbook_core PRIVATE HAVE_NUMA)
+  target_link_libraries(orderbook_core PRIVATE ${NUMA_LIB})
+  message(STATUS "orderbook: NUMA support enabled")
+else()
+  message(STATUS "orderbook: NUMA support disabled (libnuma not found)")
+endif()
+
+# ---------------------------------------------------------------- options
+
+option(ORDERBOOK_BUILD_TESTS "Build orderbook tests" ON)
+option(ORDERBOOK_BUILD_BENCH "Build orderbook benchmark" ON)
+option(ORDERBOOK_BUILD_TOOLS "Build orderbook tools" ON)
+option(ORDERBOOK_WERROR "Treat warnings as errors" OFF)
+option(ORDERBOOK_STRICT_CONVERSIONS "Enable -Wconversion/-Wsign-conversion" OFF)
+
+# Native tuning is opt-in and applies to every target.
+option(ORDERBOOK_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native)" OFF)
+
+# Applied uniformly to every target so all translation units agree.
+add_library(orderbook_flags INTERFACE)
+if(MSVC)
+  target_compile_options(orderbook_flags INTERFACE /W4 $<$<BOOL:${ORDERBOOK_WERROR}>:/WX>)
+else()
+  target_compile_options(orderbook_flags INTERFACE
+    -Wall -Wextra -Wpedantic -Wshadow -Wcast-align -Wunused
+    -Wnon-virtual-dtor -Woverloaded-virtual -Wnull-dereference
+    # Signed slot indices use -1 as a sentinel. Conversion warnings are optional.
+    $<$<BOOL:${ORDERBOOK_STRICT_CONVERSIONS}>:-Wconversion -Wsign-conversion -Wdouble-promotion>
+    $<$<BOOL:${ORDERBOOK_WERROR}>:-Werror>
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer -g>
+    $<$<CONFIG:Release>:-O3>
+    $<$<BOOL:${ORDERBOOK_NATIVE_ARCH}>:-march=native>
+  )
+  target_link_options(orderbook_flags INTERFACE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined>
+  )
+endif()
+
+target_link_libraries(orderbook_core PRIVATE orderbook_flags)
+
+add_executable(orderbook_simulator src/main.cpp)
+target_link_libraries(orderbook_simulator PRIVATE orderbook_core orderbook_flags)
+
+if(ORDERBOOK_BUILD_TESTS)
+  enable_testing()
+  add_executable(orderbook_tests tests/test_main.cpp)
+  target_link_libraries(orderbook_tests PRIVATE orderbook_core orderbook_flags)
+  add_test(NAME orderbook_tests COMMAND orderbook_tests)
+endif()
+
+if(ORDERBOOK_BUILD_BENCH)
+  add_executable(orderbook_bench bench/bench_main.cpp)
+  target_link_libraries(orderbook_bench PRIVATE orderbook_core orderbook_flags)
+endif()
+
+if(ORDERBOOK_BUILD_TOOLS)
+  add_executable(orderbook_gen tools/gen_synth_fast.cpp)
+  target_link_libraries(orderbook_gen PRIVATE orderbook_flags)
+endif()
+
+if(ORDERBOOK_BUILD_TESTS AND ORDERBOOK_BUILD_TOOLS)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME lobster_regression
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lobster.py
+              $<TARGET_FILE:orderbook_simulator>)
+    add_test(NAME replay_parity
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_replay.py
+              $<TARGET_FILE:orderbook_simulator> $<TARGET_FILE:orderbook_gen>)
   endif()
 endif()

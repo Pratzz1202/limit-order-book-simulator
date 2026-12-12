@@ -1,19 +1,28 @@
 import argparse, os, sys
-import pandas as pd
-import matplotlib.pyplot as plt
+
+from lobtools import init_matplotlib_cache
+
+init_matplotlib_cache()
+import pandas as pd  # noqa: E402
+import matplotlib  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--quotes", default="data/quotes.csv")
 parser.add_argument("--out",    default="data/plots/spread_hist.png")
 parser.add_argument("--no-show", action="store_true")
+parser.add_argument("--symbol", default="")
 args = parser.parse_args()
 
-os.makedirs(os.path.dirname(args.out), exist_ok=True)
+os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
 if not os.path.exists(args.quotes):
     print(f"[plot_spread] quotes not found: {args.quotes}", file=sys.stderr); sys.exit(1)
 
 q = pd.read_csv(args.quotes)
+if args.symbol and "symbol" in q.columns:
+    q = q[q["symbol"] == args.symbol]
 q = q[pd.notna(q.get("spread"))]
 
 plt.figure()

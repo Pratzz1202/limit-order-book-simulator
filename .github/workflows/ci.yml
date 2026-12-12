@@ -2,72 +2,98 @@ name: ci
 on: [push, pull_request]
 
 jobs:
-  build-linux:
-    runs-on: ubuntu-latest
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake g++ python3 python3-pip
+      - name: Check layering
+        run: python3 scripts/check_layering.py
 
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Configure (Release, warnings as errors)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORDERBOOK_WERROR=ON
 
       - name: Build
         run: cmake --build build -j
 
-      - name: Smoke run (20k events)
+      - name: Run unit tests
+        run: ctest --test-dir build --output-on-failure
+
+  sanitizers:
+    name: asan + ubsan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (Debug, ASan + UBSan)
+        run: cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DORDERBOOK_WERROR=ON
+
+      - name: Build
+        run: cmake --build build-asan -j
+
+      - name: Unit tests under sanitizers
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=1
+        run: ctest --test-dir build-asan --output-on-failure
+
+      - name: End-to-end run under sanitizers
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           mkdir -p data
-          python3 scripts/gen_synth.py --n 20000 --out data/synth_ci.txt
-          ./build/orderbook_simulator data/synth_ci.txt \
-            --trades-csv data/trades.csv \
-            --quotes-csv data/quotes.csv \
-            --latency-csv data/latency.csv
+          ./build-asan/orderbook_gen --n 20000 --out data/synth_ci.txt --symbols AAPL,MSFT
+          ./build-asan/orderbook_simulator data/synth_ci.txt \
+            --trades-csv data/trades.csv --quotes-csv data/quotes.csv \
+            --events-csv data/events.csv --latency-csv data/latency.csv \
+            --check-invariants-every 1000
 
-      - name: Python plots (headless)
+  integrity:
+    name: output integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install Python deps
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORDERBOOK_WERROR=ON
+          cmake --build build -j
+
+      - name: Generate plot data
+        run: |
+          mkdir -p data
+          ./build/orderbook_gen --n 50000 --out data/synth_ci.txt --symbols AAPL,MSFT,GOOG
+          ./build/orderbook_simulator data/synth_ci.txt \
+            --trades-csv data/trades.csv --quotes-csv data/quotes.csv \
+            --events-csv data/events.csv --latency-csv data/latency.csv \
+            --run-meta data/run_meta.json --check-invariants-every 5000
+
+      - name: Latency stats
+        run: python3 scripts/latency_stats.py --lat data/latency.csv
+
+      - name: Plots (headless)
         env:
           MPLBACKEND: Agg
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install pandas matplotlib
-          python3 scripts/plot_price.py --no-show
+          python3 scripts/plot_price.py --symbol AAPL --no-show
           python3 scripts/plot_spread_hist.py --no-show
           python3 scripts/latency_hist.py --no-show
 
-      - name: Quick report
-        run: |
-          python3 - <<'PY'
-          import pandas as pd, numpy as np
-          lat = pd.read_csv("data/latency.csv")["ns"]
-          p = lambda q: np.percentile(lat, q)
-          print("Events:", len(lat))
-          print("P50/P90/P99 (µs):", *(round(p(x)/1e3,2) for x in (50,90,99)))
-          PY
-
-      - name: Upload plots
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: plots
           path: data/plots/*.png
           if-no-files-found: ignore
-
-    build-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew update && brew install cmake python
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build -j
-      - run: |
-          mkdir -p data
-          /usr/local/bin/python3 scripts/gen_synth.py --n 20000 --out data/synth_ci.txt || python3 scripts/gen_synth.py --n 20000 --out data/synth_ci.txt
-          ./build/orderbook_simulator data/synth_ci.txt --trades-csv data/trades.csv --quotes-csv data/quotes.csv --latency-csv data/latency.csv
-      - env: { MPLBACKEND: Agg }
-        run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install pandas matplotlib
-          python3 scripts/latency_hist.py --no-show
-

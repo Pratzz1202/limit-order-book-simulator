@@ -1,22 +1,27 @@
 # Build artifacts
-/build/
-/cmake-build-*/
-/CMakeFiles/
-/Makefile
-/CMakeCache.txt
-/*.cmake
-/*.a
-/*.o
-/*.out
-/*.exe
-/*.log
+build/
+build-*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+*.cmake
+!CMakeLists.txt
+Makefile
+*.a
+*.o
+*.out
+*.exe
+*.log
+/simulator
 
-# IDE & OS files
 .vscode/
-.DS_Store
 .idea/
+.DS_Store
 *.swp
-
-# Python cache (for analytics scripts)
+.venv/
+venv/
 __pycache__/
 *.pyc
+.mpl/
+/data/*
+!/data/sample_orders.txt
