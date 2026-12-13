@@ -1030,6 +1030,19 @@ bool OrderBook::checkInvariants(std::string* err) const {
     return true;
 }
 
+// Restore the saved FIFO without matching, refreshing peaks or repricing a
+// peg against an incomplete book. Expiries are linked in their original order.
+void OrderBook::restoreResting(const Order& order) {
+    if (!priceInRange(order.priceTicks) || order.id <= 0 || hasOrder(order.id) || order.quantity <= 0 ||
+        order.hiddenQty < 0 || order.hiddenQty > INT_MAX - order.quantity || order.displayQty < 0 ||
+        (order.hiddenQty && !order.displayQty) ||
+        (order.displayQty && order.quantity > order.displayQty))
+        throw std::runtime_error("invalid resting order");
+    pegging_ = true;
+    withSides([&](auto& sides) -> void { restOrder(sides, order); });
+    pegging_ = false;
+}
+
 // --------------- internals ---------------
 
 template <typename Pair> void OrderBook::restOrder(Pair& sides, const Order& o) {

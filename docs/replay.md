@@ -53,6 +53,9 @@ reports any unfilled market, IOC or FOK quantity.
 | `events.csv` | Message type, status, reason and order details |
 | `latency.csv` | Time in nanoseconds spent processing a parsed event |
 
+Depth snapshots from the simulator show visible levels only. For a
+restartable single-writer session, use the [recovery tool](recovery.md).
+
 ## Multiple symbols
 
 ```sh

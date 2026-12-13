@@ -36,6 +36,7 @@ public:
     void onQuote(const QuoteEvent& ev) override;
 
 private:
+    friend class Checkpoint;
     std::string symbol_;
     int64_t tickScale_{100};
     int decimals_{2};

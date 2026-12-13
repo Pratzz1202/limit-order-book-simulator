@@ -1,3 +1,4 @@
+#include "app/checkpoint.h"
 #include "app/engine.h"
 #include "domain/book_events.h"
 #include "domain/price_format.h"
@@ -1142,6 +1143,45 @@ TEST_CASE(test_reuse_index_with_sparse_ids) {
     a.priceTicks = 102;
     REQUIRE(book.addOrder(a).ok() && book.sideOf(a.id) == OrderSide::SELL);
     REQUIRE(book.checkInvariants());
+}
+
+TEST_CASE(test_restore_risk_fifo_and_expiry) {
+    for (auto mode : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        EngineConfig cfg;
+        cfg.backend = mode;
+        cfg.orderPoolOrders = 2;
+        cfg.ladderMinTicks = 1;
+        cfg.ladderMaxTicks = 11000;
+        RiskConfig risk;
+        risk.maxOtrOwner = 1.5;
+        risk.selfTradePrevention = true;
+        MatchingEngine before(cfg, risk);
+        for (const auto* line :
+             {"09:30:00 LIMIT SELL 100 8 id=10 peak=2 owner=A",
+              "09:30:00 LIMIT SELL 100 7 id=11 owner=B", "09:30:00 MARKET BUY 2 owner=C",
+              "09:30:00 LIMIT BUY 99 3 id=12 tif=DAY", "09:30:00 LIMIT SELL 101 3 id=13 tif=DAY",
+              "09:30:01 LIMIT BUY 98 3 id=14 tif=DAY"})
+            REQUIRE(before.processLine(line).status == EventStatus::ACK);
+        const auto image = Checkpoint::save(before);
+        auto restored = Checkpoint::load(image, cfg, risk);
+        REQUIRE(restored->processLine("09:30:02 LIMIT BUY 98 1 owner=A").reason ==
+                RejectReason::RISK_OTR_OWNER);
+        REQUIRE(restored->processLine("09:30:03 MARKET BUY 1 owner=B").reason ==
+                RejectReason::SELF_TRADE);
+        REQUIRE(restored->processLine("09:30:04 MARKET BUY 7").filledQty == 7);
+        auto* book = restored->findBook("DEFAULT");
+        REQUIRE(book && book->hasOrder(10) && !book->hasOrder(11));
+        REQUIRE(book->expireOrders(57600) == std::vector<int>({12, 13, 14}));
+        REQUIRE(book->checkInvariants());
+        risk.maxQty = 2;
+        bool failed = false;
+        try {
+            Checkpoint::load(image, cfg, risk);
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
+        REQUIRE(failed);
+    }
 }
 
 int main() {

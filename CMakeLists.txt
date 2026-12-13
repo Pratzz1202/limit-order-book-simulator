@@ -21,6 +21,7 @@ add_library(orderbook_core
   src/feed/parser.cpp
   # app: policy -- risk, routing, session
   src/app/engine.cpp
+  src/app/checkpoint.cpp
   src/app/risk_engine.cpp
   # io: formats and transports
   src/io/async_writer.cpp
@@ -104,6 +105,9 @@ if(ORDERBOOK_BUILD_BENCH)
 endif()
 
 if(ORDERBOOK_BUILD_TOOLS)
+  add_executable(orderbook_recover tools/recover.cpp)
+  target_link_libraries(orderbook_recover PRIVATE orderbook_core orderbook_flags)
+
   add_executable(lobster_depth tools/lobster_depth.cpp)
   target_link_libraries(lobster_depth PRIVATE orderbook_core orderbook_flags)
 
@@ -128,6 +132,9 @@ if(ORDERBOOK_BUILD_TESTS)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_matching.py
               $<TARGET_FILE:orderbook_simulator>)
     if(ORDERBOOK_BUILD_TOOLS)
+      add_test(NAME recovery
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_recover.py
+                $<TARGET_FILE:orderbook_recover>)
       add_test(NAME historical_depth
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_depth.py
                 $<TARGET_FILE:lobster_depth>)

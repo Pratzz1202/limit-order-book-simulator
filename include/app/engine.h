@@ -72,6 +72,7 @@ public:
     size_t symbolCount() const { return books_.size(); }
 
 private:
+    friend class Checkpoint;
     EngineConfig config_;
     RiskEngine risk_;
     EventParser parser_;

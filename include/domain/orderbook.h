@@ -104,6 +104,7 @@ public:
     const BookStats& stats() const { return stats_; }
 
 private:
+    friend class Checkpoint;
     using OrderIdx = int32_t;
     static constexpr OrderIdx kNoOrder = -1;
 
@@ -391,6 +392,7 @@ private:
     void emitQuote(const std::string& ts);
     void logTrade(const std::string& ts, Price pxTicks, int qty, int buyId, int sellId,
                   uint32_t buyOwnerId, uint32_t sellOwnerId);
+    void restoreResting(const Order& order);
     void removeExpiryIndex(int orderId);
     void addExpiryIndex(int orderId, int64_t expirySeconds);
 

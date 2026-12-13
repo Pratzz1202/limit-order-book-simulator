@@ -43,6 +43,7 @@ public:
     };
 
 private:
+    friend class Checkpoint;
     // Price used to value an order. Empty when a market order faces an empty
     // book and therefore cannot be valued -- which is not a rejection.
     std::optional<double> referencePrice(const OrderBook& book, const Order& o) const;
