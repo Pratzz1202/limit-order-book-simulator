@@ -21,13 +21,16 @@ def run_once(engine, backend, args):
     cmd += ["--price-min", str(args.price_min), "--price-max", str(args.price_max)]
     out = subprocess.check_output(cmd, text=True)
     counts = re.search(r"trades=(\d+) fills=(\d+) activeOrders=(\d+)", out)
-    if not counts:
-        raise RuntimeError("missing workload counts")
+    counters = re.search(r"instructions=(\d+) cycles=(\d+)", out)
+    tails = re.search(r"p99=(\d+) p999=(\d+)", out)
+    if not counts or not tails:
+        raise RuntimeError("missing workload counts or percentiles")
     for line in out.splitlines():
         m = LINE_RE.search(line)
         if m:
             return {
                 "counts": counts.groups(),
+                "profile": (*tails.groups(), *(counters.groups() if counters else ("", ""))),
                 "elapsed": float(m.group(1)),
                 "ops": float(m.group(2)),
                 "ns": float(m.group(3)),
@@ -68,14 +71,16 @@ def main():
         ap.error("--runs must be positive")
 
     # Interleave the three backends to spread thermal drift across runs.
-    samples = {b: {"elapsed": [], "ops": [], "ns": []} for b in backends}
-    for _ in range(args.runs):
-        for b in backends:
+    samples = {b: {"elapsed": [], "ops": [], "ns": [], "profile": []} for b in backends}
+    for trial in range(args.runs):
+        start = trial % len(backends)
+        for b in backends[start:] + backends[:start]:
             r = run_once(args.engine, b, args)
             if expected_counts is None:
                 expected_counts = r["counts"]
             elif r["counts"] != expected_counts:
                 raise RuntimeError(f"{b}: trade, fill or order counts differ")
+            samples[b]["profile"].append(r["profile"])
             samples[b]["elapsed"].append(r["elapsed"])
             samples[b]["ops"].append(r["ops"])
             samples[b]["ns"].append(r["ns"])
@@ -92,12 +97,13 @@ def main():
     if args.csv:
         with open(args.csv, "w", newline="") as f:
             writer = csv.writer(f, lineterminator="\n")
-            writer.writerow(["backend", "run", "elapsed_s", "ops_per_s", "ns_per_op", "trades", "fills", "resting"])
+            writer.writerow(["backend", "run", "elapsed_s", "ops_per_s", "ns_per_op", "trades", "fills", "resting",
+                             "p99_ns", "p999_ns", "instructions", "cycles"])
             for i in range(args.runs):
                 for backend in backends:
                     values = samples[backend]
                     writer.writerow([backend, i + 1, values["elapsed"][i], values["ops"][i],
-                                     values["ns"][i], *expected_counts])
+                                     values["ns"][i], *expected_counts, *values["profile"][i]])
 
     headers = ["backend", "ops/s", "ns/op", "ns/op range", "elapsed(s)"]
     widths = [9, 14, 12, 20, 12]

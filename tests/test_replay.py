@@ -11,7 +11,10 @@ from tempfile import TemporaryDirectory
 from check_generated import check_generated
 
 
-def run(engine, generator, work):
+def run(engine, generator, work, events=50000):
+    if not 1 <= events <= 2**31 - 2:
+        raise ValueError("event count outside the ID range")
+    timeout = max(60, events // 5000)
     for option, value in [("--active-window", "0"), ("--n", "-1"), ("--base-price", "nan"),
                           ("--market-prob", "1.5"), ("--price-range", "2147483647")]:
         result = subprocess.run([generator, "--n", "1", "--out", work / "invalid.txt",
@@ -19,10 +22,10 @@ def run(engine, generator, work):
         if result.returncode != 2:
             raise AssertionError(f"expected an argument error for {option} {value}")
     feed = work / "feed.txt"
-    subprocess.run([generator, "--n", "50000", "--out", feed, "--symbols", "AAPL,MSFT,GOOG",
-                    "--seed", "42"], check=True)
+    subprocess.run([generator, "--n", str(events), "--out", feed, "--symbols", "AAPL,MSFT,GOOG",
+                    "--seed", "42"], check=True, timeout=timeout)
     with feed.open("a") as stream:
-        stream.write("bad input\n15:59:59 LIMIT BUY 1 10 id=51000 tif=FOK symbol=AAPL\n")
+        stream.write(f"bad input\n15:59:59 LIMIT BUY 1 10 id={events + 1} tif=FOK symbol=AAPL\n")
     outputs = ["trades", "quotes", "events", "latency"]
     reference = {}
     for mode in ["map", "flat", "ladder", "sharded"]:
@@ -39,7 +42,7 @@ def run(engine, generator, work):
             args.append("--ladder-auto")
         for output in outputs:
             args.extend([f"--{output}-csv", dest / f"{output}.csv"])
-        subprocess.run(args, check=True, timeout=60)
+        subprocess.run(args, check=True, timeout=timeout)
         meta = json.loads((dest / "meta.json").read_text())
         if meta["parse_rejects"] != 1 or meta["queue_dropped"] != 0:
             raise AssertionError(f"{mode}: unexpected rejects or drops")
@@ -60,7 +63,7 @@ def run(engine, generator, work):
                 for count, row in enumerate(rows, 1):
                     if len(row) != width:
                         raise AssertionError(f"{path}:{count + 1} has {len(row)} columns, expected {width}")
-            if not count or (output == "latency" and count != 50001):
+            if not count or (output == "latency" and count != events + 1):
                 raise AssertionError(f"{path}: unexpected row count {count}")
             if output == "latency":
                 continue
@@ -73,4 +76,4 @@ def run(engine, generator, work):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        run(sys.argv[1], sys.argv[2], Path(directory))
+        run(sys.argv[1], sys.argv[2], Path(directory), *map(int, sys.argv[3:]))

@@ -11,6 +11,20 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__) && defined(__clang__)
+#include <libproc.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+// Task counters cover the whole benchmark loop, including its clock reads.
+static rusage_info_v4 counters() {
+    rusage_info_v4 value{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&value)) != 0)
+        return {};
+    return value;
+}
+#endif
+
 struct Args {
     size_t events = 1000000;
     size_t warmup = 100000;
@@ -231,7 +245,7 @@ int main(int argc, char* argv[]) try {
     activeIds.reserve(std::min(args.maxActive, totalOps));
     int nextId = 1;
 
-    std::vector<uint32_t> samples;
+    std::vector<uint64_t> samples;
     samples.reserve(args.events);
 
     auto applyOp = [&](const Op& op, bool timed) {
@@ -275,7 +289,7 @@ int main(int argc, char* argv[]) try {
 
         if (timed) {
             auto t1 = std::chrono::steady_clock::now();
-            samples.push_back(static_cast<uint32_t>(
+            samples.push_back(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
         }
 
@@ -291,16 +305,28 @@ int main(int argc, char* argv[]) try {
         applyOp(ops[i], /*timed=*/false);
 
     const auto statsBeforeTimed = book.stats();
+#if defined(__APPLE__) && defined(__clang__)
+    const auto before = counters();
+#endif
     auto t0 = std::chrono::steady_clock::now();
     for (size_t i = args.warmup; i < totalOps; ++i)
         applyOp(ops[i], /*timed=*/true);
     auto t1 = std::chrono::steady_clock::now();
 
+#if defined(__APPLE__) && defined(__clang__)
+    const auto after = counters();
+    if (before.ri_cycles && before.ri_instructions && after.ri_cycles > before.ri_cycles &&
+        after.ri_instructions > before.ri_instructions)
+        std::cout << "[bench] instructions=" << (after.ri_instructions - before.ri_instructions)
+                  << " cycles=" << (after.ri_cycles - before.ri_cycles) << '\n';
+#endif
+    std::string invariant;
+    if (!book.checkInvariants(&invariant)) throw std::logic_error(invariant);
     const double secs = std::chrono::duration<double>(t1 - t0).count();
     const double opsPerSec = secs > 0 ? static_cast<double>(args.events) / secs : 0.0;
     const double nsPerOp = secs > 0 ? (secs * 1e9) / static_cast<double>(args.events) : 0.0;
 
-    auto pct = [&](double q) -> uint32_t {
+    auto pct = [&](double q) -> uint64_t {
         if (samples.empty()) return 0;
         size_t i = static_cast<size_t>(q * static_cast<double>(samples.size() - 1));
         return samples[i];
