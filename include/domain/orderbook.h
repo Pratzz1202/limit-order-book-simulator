@@ -9,9 +9,9 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory_resource>
 #include <optional>
 #include <set>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -321,8 +321,10 @@ private:
     OrderStore store_;
     SideVariant sides_;
 
-    // id -> (side, price, index)
-    std::unordered_map<int, std::tuple<OrderSide, Price, OrderIdx>> idIndex_;
+    // The index owns no order data. Pool its nodes only for a preallocated book.
+    // Each book has a single writer and the resource must outlive the map.
+    std::optional<std::pmr::unsynchronized_pool_resource> nodes_;
+    std::pmr::unordered_map<int, OrderIdx> idIndex_;
 
     // Only levels with hidden quantity require a reserve entry. A dense ladder
     // should not pay another eight bytes per tick per side for iceberg support.
@@ -356,7 +358,7 @@ private:
     size_t tick_{0};
 
     // Auto id if feed doesn't provide one
-    int nextOrderId_{1};
+    int64_t nextOrderId_{1};
     std::set<int> peggedIds_;
 
     // Price tick scale (ticks per $1.0)

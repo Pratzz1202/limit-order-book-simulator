@@ -1129,6 +1129,21 @@ TEST_CASE(test_large_sizes_in_changes_only_csv) {
     REQUIRE_EQ(splitCsv(rows[3]).at(4), std::string("2147483650"));
 }
 
+TEST_CASE(test_reuse_index_with_sparse_ids) {
+    OrderBook book(100, BookBackend::MAP, 0, 0, 0, 1);
+    Order a(INT32_MAX, "", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 99, 2);
+    REQUIRE(book.addOrder(a).ok());
+    Order b(-1, "", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 100, 1);
+    REQUIRE(book.addOrder(b).reject == RejectReason::MALFORMED);
+    b.id = 0;
+    REQUIRE(book.addOrder(b).ok() && b.id == 1);
+    REQUIRE(book.cancelOrder(a.id).ok());
+    a.side = OrderSide::SELL;
+    a.priceTicks = 102;
+    REQUIRE(book.addOrder(a).ok() && book.sideOf(a.id) == OrderSide::SELL);
+    REQUIRE(book.checkInvariants());
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;
