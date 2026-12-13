@@ -59,6 +59,11 @@ Args parseArgs(int argc, char* argv[]) {
         usage(std::cerr);
         std::exit(1);
     }
+    if (argv[1][0] == '-') {
+        std::cerr << "First argument must be <input_file>, got option: " << argv[1] << "\n";
+        usage(std::cerr);
+        std::exit(2);
+    }
     a.inputFile = argv[1];
 
     auto next_is_value = [&](int i) {

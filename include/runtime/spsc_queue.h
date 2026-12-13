@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -12,9 +13,12 @@ public:
     explicit SpscQueue(size_t capacity) { init(capacity); }
 
     void init(size_t capacity) {
-        if (capacity > ring_.max_size()) throw std::length_error("queue capacity too large");
+        constexpr size_t kMaxPow2 = (std::numeric_limits<size_t>::max() >> 1) + 1;
+        if (capacity > kMaxPow2 || capacity > ring_.max_size())
+            throw std::length_error("queue capacity too large");
         if (capacity < 2) capacity = 2;
         capacity_ = nextPow2(capacity);
+        if (capacity_ > ring_.max_size()) throw std::length_error("queue capacity too large");
         ring_.resize(capacity_);
         mask_ = capacity_ - 1;
         head_.store(0, std::memory_order_relaxed);

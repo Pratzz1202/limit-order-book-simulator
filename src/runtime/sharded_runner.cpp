@@ -1,5 +1,6 @@
 #include "runtime/sharded_runner.h"
 
+#include "io/async_writer.h"
 #include "io/buffered_writer.h"
 #include "io/thread_safe_writer.h"
 #include "runtime/spsc_queue.h"
@@ -96,12 +97,16 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
     std::unique_ptr<ThreadSafeCsvWriter> sharedEvents;
     std::unique_ptr<ThreadSafeCsvWriter> sharedLatency;
     if (!ioSharded) {
+        auto makeSharedWriter = [&](bool async) -> std::unique_ptr<CsvWriter> {
+            if (async) return std::make_unique<AsyncCsvWriter>(1 << 20, args.asyncIoCapacity);
+            return std::make_unique<BufferedCsvWriter>();
+        };
         if (!args.tradesCsv.empty()) {
-            sharedTrades = std::make_unique<ThreadSafeCsvWriter>(std::make_unique<BufferedCsvWriter>());
+            sharedTrades = std::make_unique<ThreadSafeCsvWriter>(makeSharedWriter(args.asyncIo));
             sharedTrades->open(args.tradesCsv, csv_schema::kTrades);
         }
         if (!args.quotesCsv.empty()) {
-            sharedQuotes = std::make_unique<ThreadSafeCsvWriter>(std::make_unique<BufferedCsvWriter>());
+            sharedQuotes = std::make_unique<ThreadSafeCsvWriter>(makeSharedWriter(args.asyncIo));
             sharedQuotes->open(args.quotesCsv, csv_schema::quotes(cfg.quotesDepth));
         }
         if (!args.eventsCsv.empty()) {

@@ -5,6 +5,7 @@
 #include "runtime/spsc_queue.h"
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -1199,6 +1200,30 @@ TEST_CASE(test_fractional_event_clock_and_whole_second_expiry) {
     REQUIRE(engine.processLine("09:30:01.000000000 MARKET SELL 1").filledQty == 0);
     REQUIRE(engine.stats().expiries == 1);
     REQUIRE(!parser.parseLine("09:30:00 LIMIT BUY 99 1 tif=GTD gtd=09:30:01.5", 4).ok);
+}
+
+TEST_CASE(test_spsc_queue_rejects_overflow_capacity) {
+    bool threw = false;
+    try {
+        SpscQueue<int> q(std::numeric_limits<size_t>::max());
+        (void)q;
+    } catch (const std::length_error&) {
+        threw = true;
+    }
+    REQUIRE(threw);
+}
+
+TEST_CASE(test_pegged_order_survives_auction_round_trip) {
+    MatchingEngine engine({}, {});
+    REQUIRE(engine.processLine("09:30:00 LIMIT BUY 100.00 5 id=1").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:01 LIMIT SELL 102.00 5 id=2").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:02 LIMIT BUY 0 3 id=3 peg=MID").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:03 AUCTION_OPEN").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:04 LIMIT SELL 99.00 2 id=4").status == EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:05 AUCTION_CLOSE").status == EventStatus::ACK);
+    auto* book = engine.findBook("DEFAULT");
+    REQUIRE(book != nullptr);
+    REQUIRE(book->checkInvariants());
 }
 
 int main() {

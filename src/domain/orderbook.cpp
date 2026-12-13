@@ -551,7 +551,7 @@ OrderBook::ApplyResult OrderBook::addOrder(Order& o) {
             restOrder(sides, o);
         } else if (fills.qty > 0) {
             updateBestOnChange(sides);
-            repricePeggedOrders(sides);
+            if (!auctionMode_) repricePeggedOrders(sides);
         }
         emitQuote(o.timestamp);
         return executed(fills.qty, fills.notionalTicks, remaining, mayRest);
@@ -580,7 +580,7 @@ OrderBook::ApplyResult OrderBook::cancelOrder(int orderId, const std::string& ts
         if (levelEmpty(*lvl)) book.erase(px);
         store_.free(idx);
         updateBestOnChange(sides);
-        repricePeggedOrders(sides);
+        if (!auctionMode_) repricePeggedOrders(sides);
         emitQuote(ts);
         return accepted();
     });
@@ -643,7 +643,7 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
         } else {
             store_.free(idx);
             updateBestOnChange(sides);
-            repricePeggedOrders(sides);
+            if (!auctionMode_) repricePeggedOrders(sides);
         }
         emitQuote(ts);
         auto result = accepted();
@@ -1061,7 +1061,7 @@ template <typename Pair> void OrderBook::restOrder(Pair& sides, OrderIdx idx) {
     if (store_.expiry[idx] >= 0) addExpiryIndex(store_.id[idx], store_.expiry[idx]);
     if (store_.pegType[idx] != 0) peggedIds_.insert(store_.id[idx]);
     updateBestOnChange(sides);
-    repricePeggedOrders(sides);
+    if (!auctionMode_) repricePeggedOrders(sides);
 }
 
 template <typename Pair> void OrderBook::updateBestOnChange(Pair& sides) {
@@ -1157,10 +1157,31 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             continue;
         }
         auto maybePx = computePegPrice(side, peg, store_.pegOffset[idx]);
-        if (!maybePx) continue;
+        auto crossesOpposite = [&](Price px) {
+            if (side == OrderSide::BUY && bestAskPx_ != std::numeric_limits<Price>::max())
+                return px >= bestAskPx_;
+            if (side == OrderSide::SELL && bestBidPx_ != std::numeric_limits<Price>::min())
+                return px <= bestBidPx_;
+            return false;
+        };
+        if (!maybePx || !priceInRange(*maybePx)) {
+            // An unpriceable peg that now crosses the spread cannot stay on the book.
+            if (crossesOpposite(oldPx)) {
+                auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
+                if (auto* lvl = book.find(oldPx)) {
+                    levelRemove(*lvl, idx);
+                    if (levelEmpty(*lvl)) book.erase(oldPx);
+                }
+                idIndex_.erase(it);
+                removeExpiryIndex(id);
+                store_.free(idx);
+                toErase.push_back(id);
+                updateBestOnChange(sides);
+            }
+            continue;
+        }
         Price newPx = *maybePx;
         if (newPx == oldPx) continue;
-        if (!priceInRange(newPx)) continue;
 
         auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(oldPx);
@@ -1310,7 +1331,7 @@ void OrderBook::match(Pair& sides, Order& incoming, FillAccum& fills) {
         if (!canFullyFill(sides, SIDE, limit, incoming.quantity)) return;
     }
 
-    const uint32_t takerOwner = store_.internOwner(incoming.owner);
+    std::optional<uint32_t> takerOwner;
     auto& opp = (SIDE == OrderSide::BUY) ? asksOf(sides) : bidsOf(sides);
     auto crosses = [&](Price topPx) {
         if (incoming.type == OrderType::MARKET) return true;
@@ -1330,12 +1351,13 @@ void OrderBook::match(Pair& sides, Order& incoming, FillAccum& fills) {
             OrderIdx maker = lvl->head;
             int makerBefore = store_.qty[maker];
             int traded = std::min(incoming.quantity, store_.qty[maker]);
+            if (!takerOwner) takerOwner = store_.internOwner(incoming.owner);
             if constexpr (SIDE == OrderSide::BUY)
-                logTrade(incoming.timestamp, px, traded, incoming.id, store_.id[maker], takerOwner,
+                logTrade(incoming.timestamp, px, traded, incoming.id, store_.id[maker], *takerOwner,
                          store_.owner[maker]);
             else
                 logTrade(incoming.timestamp, px, traded, store_.id[maker], incoming.id,
-                         store_.owner[maker], takerOwner);
+                         store_.owner[maker], *takerOwner);
 
             incoming.quantity -= traded;
             store_.qty[maker] -= traded;

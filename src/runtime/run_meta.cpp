@@ -53,25 +53,42 @@ static std::string readFileTrim(const std::string& path) {
     return s;
 }
 
-static std::string gitCommitHash() {
-    const std::string gitHead = ".git/HEAD";
-    std::string head = readFileTrim(gitHead);
-    if (head.rfind("ref:", 0) == 0) {
-        std::string ref = head.substr(5);
-        while (!ref.empty() && ref.front() == ' ')
-            ref.erase(ref.begin());
-        std::string refPath = ".git/" + ref;
-        std::string hash = readFileTrim(refPath);
-        if (!hash.empty()) return hash;
+static std::filesystem::path findGitDir() {
+    std::error_code ec;
+    auto dir = std::filesystem::current_path(ec);
+    if (ec) return {};
+    while (!dir.empty()) {
+        auto candidate = dir / ".git";
+        if (std::filesystem::exists(candidate, ec)) {
+            if (std::filesystem::is_directory(candidate, ec)) return candidate;
+            // Handle worktrees/submodules where .git is a file containing "gitdir: <path>".
+            std::string line = readFileTrim(candidate.string());
+            if (line.rfind("gitdir:", 0) == 0) {
+                std::string p = line.substr(7);
+                while (!p.empty() && p.front() == ' ')
+                    p.erase(p.begin());
+                std::filesystem::path gp(p);
+                return gp.is_absolute() ? gp : (dir / gp);
+            }
+        }
+        auto parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
     }
+    return {};
+}
+
+static std::string gitCommitHash() {
+    const auto gitDir = findGitDir();
+    if (gitDir.empty()) return "unknown";
+    std::string head = readFileTrim((gitDir / "HEAD").string());
     if (head.rfind("ref:", 0) == 0) {
-        // Ref exists but the loose file does not: the ref is packed. Returning
-        // `head` here meant run_meta.json recorded the literal string
-        // "ref: refs/heads/main" in its git_commit field.
-        std::string ref = head.substr(5);
+        std::string ref = head.substr(4);
         while (!ref.empty() && ref.front() == ' ')
             ref.erase(ref.begin());
-        std::ifstream packed(".git/packed-refs");
+        std::string hash = readFileTrim((gitDir / ref).string());
+        if (!hash.empty()) return hash;
+        std::ifstream packed(gitDir / "packed-refs");
         std::string line;
         while (std::getline(packed, line)) {
             if (line.empty() || line[0] == '#' || line[0] == '^') continue;
