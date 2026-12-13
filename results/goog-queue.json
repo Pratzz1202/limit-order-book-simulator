@@ -1,0 +1,66 @@
+{
+  "orders": {
+    "tracked": 4097,
+    "fill": 651,
+    "cancel": 3399,
+    "left_window": 46,
+    "optimistic_early": 51,
+    "pessimistic_missed": 25,
+    "open_at_end": 1
+  },
+  "fifo_conflicts": [],
+  "markouts": {
+    "all_visible": {
+      "1": {
+        "messages": 7763,
+        "shares": 492405,
+        "edge_cents": 9.50665,
+        "drift_cents": -7.35337,
+        "markout_cents": 2.15328
+      },
+      "10": {
+        "messages": 7703,
+        "shares": 488185,
+        "edge_cents": 9.48106,
+        "drift_cents": -9.15077,
+        "markout_cents": 0.33029
+      }
+    },
+    "1-100": {
+      "1": {
+        "messages": 514,
+        "shares": 32858,
+        "edge_cents": 10.31881,
+        "drift_cents": -7.50422,
+        "markout_cents": 2.8146
+      },
+      "10": {
+        "messages": 513,
+        "shares": 32758,
+        "edge_cents": 10.30605,
+        "drift_cents": -10.6924,
+        "markout_cents": -0.38635
+      }
+    },
+    "101+": {
+      "1": {
+        "messages": 137,
+        "shares": 10083,
+        "edge_cents": 9.06784,
+        "drift_cents": -6.98661,
+        "markout_cents": 2.08123
+      },
+      "10": {
+        "messages": 135,
+        "shares": 9956,
+        "edge_cents": 9.00085,
+        "drift_cents": -9.65805,
+        "markout_cents": -0.65719
+      }
+    }
+  },
+  "sha256": [
+    "6767177b0fd926ef9674185af9356828c30e2d4fb45b3cfed637d1c64e8eba19",
+    "9ebe00b4f1aee57aa73dcb979e1074d16554296ca32b87440ce756c60974bb53"
+  ]
+}

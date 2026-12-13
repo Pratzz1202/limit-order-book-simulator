@@ -71,7 +71,10 @@ part of the same ten-second price move. Using the previous interval's
 flow failed to improve on predicting no change.
 
 Queue size improved the score for visible execution rates on both
-stocks. Test on separate dates before changing the synthetic generator.
+stocks. The [59-session test](sessions.md) measures aggregate trade
+arrivals. Further order-level dates are needed to test the conditional
+rates. The
+[queue study](queues.md) records conflicts between observed IDs and FIFO.
 Compare spreads, depth and waiting times on held-out days using the
 diagnostics in [Vyetrenko et al.](https://arxiv.org/abs/1912.04941).
 A study where other participants react to a new order would also need

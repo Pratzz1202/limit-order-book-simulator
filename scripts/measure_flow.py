@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import subprocess
+from datetime import date
 from itertools import zip_longest
 from pathlib import Path
 from statistics import mean
@@ -129,10 +130,15 @@ def digest(path):
     return sha.hexdigest()
 
 
-def analyze(messages, books, checker):
+def checked_windows(messages, books, checker):
     checked = subprocess.check_output([checker, messages, books], text=True)
     with messages.open() as m, books.open() as b:
         train, test = collect(csv.reader(m), csv.reader(b))
+    return checked, train, test
+
+
+def analyze(messages, books, checker):
+    checked, train, test = checked_windows(messages, books, checker)
     return {
         "sha256": [digest(messages), digest(books)],
         "replay": dict((k, int(v)) for k, v in (s.split("=") for s in checked.split())),
@@ -143,14 +149,50 @@ def analyze(messages, books, checker):
     }
 
 
+def day_rates(pairs, checker):
+    """Freeze full-day rates once. Every later file must be a distinct session."""
+    symbol = previous = training = None
+    seen = set()
+    scores = {}
+    for messages, books in pairs:
+        ticker, day, suffix = messages.name.split("_", 2)
+        session = date.fromisoformat(day)
+        if (suffix != "34200000_57600000_message_10.csv" or not ticker or
+                books.name != messages.name.replace("_message_", "_orderbook_")):
+            raise ValueError("expected paired regular-session LOBSTER filenames")
+        if previous and (symbol != ticker or session <= previous):
+            raise ValueError("expected one symbol and strictly increasing dates")
+        symbol, previous = ticker, session
+        hashes = [digest(messages), digest(books)]
+        if seen.intersection(hashes):
+            raise ValueError("repeated file contents")
+        seen.update(hashes)
+        _, morning, afternoon = checked_windows(messages, books, checker)
+        morning.exposure = [a + b for a, b in zip(morning.exposure, afternoon.exposure)]
+        for k in morning.counts:
+            morning.counts[k] = [a + b for a, b in zip(morning.counts[k], afternoon.counts[k])]
+        scores[day] = {"sha256": hashes, "side_ns": morning.exposure}
+        if training is None:
+            training = morning
+            scores[day]["training_counts"] = training.counts
+        else:
+            scores[day]["rates"] = {k: rate_score(training, morning, k) for k in training.counts}
+    return {"symbol": symbol, "dates": scores}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("messages", type=Path)
     parser.add_argument("orderbook", type=Path)
     parser.add_argument("--checker", type=Path, default=Path("build/lobster_depth"))
+    parser.add_argument("--later", type=Path, nargs=2, action="append", metavar=("MESSAGES", "BOOK"),
+                        help="test frozen first-day rates on later same-symbol sessions")
     args = parser.parse_args()
     try:
-        report = analyze(args.messages, args.orderbook, args.checker)
+        if args.later:
+            report = day_rates([(args.messages, args.orderbook), *args.later], args.checker)
+        else:
+            report = analyze(args.messages, args.orderbook, args.checker)
     except subprocess.CalledProcessError:
         parser.exit(1, "Depth check failed. No scores computed.\n")
     except (ValueError, OSError, csv.Error) as error:

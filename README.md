@@ -17,7 +17,7 @@ A subsequent fill-or-kill order for five cannot trade against the four
 units left on the book.
 
 Try the [six messages](data/sample_orders.txt) with CMake 3.16+ and a
-C++20 compiler such as Clang or GCC. Python 3 enables the replay tests.
+C++20 compiler such as Clang or GCC. Python 3.9+ enables the replay tests.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -40,9 +40,13 @@ cancellation with reason `NO_LIQUIDITY`. It produces no trade.
 
 Each backend matched 10,817,087 price-and-size pairs in the AAPL and GOOG
 samples from June 21, 2012. This count excludes each opening snapshot and
-149,013 newly visible levels. In the [historical study](docs/historical.md),
-using order flow to forecast the next ten-second midpoint move did no
-better than predicting zero on either stock.
+149,013 newly visible levels. The [queue study](docs/queues.md) still
+found nine AAPL execution sequences that simple FIFO could not explain.
+Matching depth alone cannot verify who got filled.
+
+The [historical study](docs/historical.md) tests whether order flow
+predicts the next ten-second move. A [separate 59-session comparison](docs/sessions.md)
+tests the rate of reported trades across dates.
 
 ## When do auction rules change the price?
 
@@ -58,6 +62,17 @@ Of 3,888 synthetic books that traded on a three-price grid, 396 still
 had a price tie after maximizing volume and minimizing absolute imbalance.
 The [auction experiment](docs/auctions.md) shows how to measure the
 difference by swapping the two sides and reflecting their prices.
+
+## Can a restart change who trades next?
+
+```sh
+./build/orderbook_recover record data/sample_orders.txt 4 build/session
+./build/orderbook_recover resume build/session
+```
+
+Both commands should print the same checksums. The [recovery test](docs/recovery.md)
+restores FIFO order, reserve, expiry order and risk counters, then compares
+the remaining trades, quotes, events and final state with the uninterrupted run.
 
 ## Matching rules
 
@@ -85,6 +100,11 @@ See the [replay guide](docs/replay.md) for input formats, outputs and sharding.
   sorted vector, fixed-range ladder and a four-worker configuration.
   The [500,000-message example](docs/replay.md#verify-the-synthetic-workload)
   reconciles rejected edits with earlier fills.
+
+The [allocation and latency study](results/latency.md) measures the cost
+of canceling, replacing and reducing orders. Reusing ID index nodes
+removed steady-state allocations in the reserved workloads. Small
+books used more memory at setup, and some reductions got slower.
 
 On an Apple M3, closing a synthetic 2,047-price auction on the ladder
 took 82 µs after replacing repeated queue scans with a single price
