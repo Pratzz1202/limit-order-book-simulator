@@ -1,0 +1,64 @@
+{
+  "executions": 7764,
+  "outcomes": {
+    "unseen_add": 815,
+    "oldest_known": 6944,
+    "older_known": 5
+  },
+  "conflicts": [
+    {
+      "row": 69773,
+      "maker": 149725949,
+      "added": 69767,
+      "first": 149725946,
+      "first_added": 69765,
+      "older_shares": 100,
+      "arrival_gap_ns": 90423,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 131725,
+      "maker": 256744216,
+      "added": 131710,
+      "first": 256744176,
+      "first_added": 131704,
+      "older_shares": 100,
+      "arrival_gap_ns": 1418318,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 131726,
+      "maker": 256744227,
+      "added": 131711,
+      "first": 256744176,
+      "first_added": 131704,
+      "older_shares": 100,
+      "arrival_gap_ns": 1968953,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 131727,
+      "maker": 256744270,
+      "added": 131716,
+      "first": 256744176,
+      "first_added": 131704,
+      "older_shares": 200,
+      "arrival_gap_ns": 5029353,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 145471,
+      "maker": 283640099,
+      "added": 145470,
+      "first": 283640098,
+      "first_added": 145468,
+      "older_shares": 100,
+      "arrival_gap_ns": 87708,
+      "older_left_at_timestamp_end": 100
+    }
+  ],
+  "sha256": [
+    "6767177b0fd926ef9674185af9356828c30e2d4fb45b3cfed637d1c64e8eba19",
+    "9ebe00b4f1aee57aa73dcb979e1074d16554296ca32b87440ce756c60974bb53"
+  ]
+}

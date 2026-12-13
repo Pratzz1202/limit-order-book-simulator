@@ -10,7 +10,36 @@ The sample establishes the sequence of reported messages. It cannot
 tell us why this happened. Changing the engine's FIFO rule to fit these
 examples would need additional evidence.
 
-## Following real orders
+## Check every visible execution
+
+The [per-price audit](../scripts/audit_fifo.py) follows every order
+whose addition is visible and discards its history if the price leaves
+the ten-level window. An incoming level can contain shares whose order
+IDs are unknown. The audit keeps that volume separate and checks
+individual reductions against the remaining displayed quantity.
+
+| After the seed row | [AAPL](../results/aapl-fifo.json) | [GOOG](../results/goog-fifo.json) |
+| --- | ---: | ---: |
+| Visible executions | 23,658 | 7,764 |
+| Maker addition unseen | 3,551 | 815 |
+| Oldest known maker, no unknown shares ahead | 20,082 | 6,944 |
+| An older identified order remained at that price | 25 | 5 |
+| Older shares still present at the end of that timestamp | 20 | 2 |
+
+The last row is a subset of the preceding one. The 30 conflicts involve
+25 distinct executed orders. All have distinct arrival times from the
+oldest known order ahead. Processing executions with the same timestamp
+as a single batch would still leave 22 conflicts. All nine cases in
+the smaller tracking study below are included.
+
+A [May 2012 Nasdaq filing](https://www.sec.gov/files/rules/sro/nasdaq/2012/34-67024.pdf)
+describes orders whose displayed and ranked prices can differ. This
+is one possible explanation. The [six message fields](https://php.lobsterdata.com/info/DataStructure.php)
+cannot establish an order's private ranking price or specific handling
+instructions. Treat the conflicts as limits of the display-only model,
+without inferring an exchange error.
+
+## Following one order per side
 
 The [study](../scripts/queue_study.py) follows an actual new order when
 it joins an existing best price. It tracks one order per side at a time.
@@ -29,7 +58,7 @@ with FIFO, or the end of the file.
 | Observed ID conflicted with FIFO | 9 | 0 |
 | Open at end | 0 | 1 |
 
-All nine conflicts have row numbers and IDs in the AAPL results.
+These nine conflicts have row numbers and IDs in the AAPL tracking results.
 They remain in the all-execution analysis. They are excluded from
 estimates that require a FIFO queue position. Long waits block other
 entries on the same side, so these counts cannot estimate an arbitrary
@@ -83,5 +112,6 @@ Use the [historical inputs](historical.md#reproduce) and the same
 `m` and `b` paths. The depth check runs before any measurement.
 
 ```sh
+python3 scripts/audit_fifo.py "$m" "$b"
 python3 scripts/queue_study.py "$m" "$b"
 ```

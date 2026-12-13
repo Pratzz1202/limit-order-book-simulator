@@ -1,0 +1,264 @@
+{
+  "executions": 23658,
+  "outcomes": {
+    "oldest_known": 20082,
+    "unseen_add": 3551,
+    "older_known": 25
+  },
+  "conflicts": [
+    {
+      "row": 2116,
+      "maker": 19300157,
+      "added": 2114,
+      "first": 19300155,
+      "first_added": 2112,
+      "older_shares": 100,
+      "arrival_gap_ns": 35094,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 2124,
+      "maker": 19300166,
+      "added": 2121,
+      "first": 19300155,
+      "first_added": 2112,
+      "older_shares": 100,
+      "arrival_gap_ns": 234631,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 2125,
+      "maker": 19300171,
+      "added": 2123,
+      "first": 19300155,
+      "first_added": 2112,
+      "older_shares": 100,
+      "arrival_gap_ns": 313300,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 30544,
+      "maker": 42747844,
+      "added": 30543,
+      "first": 42747009,
+      "first_added": 30514,
+      "older_shares": 200,
+      "arrival_gap_ns": 26571460,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 35345,
+      "maker": 46741010,
+      "added": 35316,
+      "first": 46740975,
+      "first_added": 35314,
+      "older_shares": 17,
+      "arrival_gap_ns": 151777,
+      "older_left_at_timestamp_end": 17
+    },
+    {
+      "row": 35346,
+      "maker": 46741010,
+      "added": 35316,
+      "first": 46740975,
+      "first_added": 35314,
+      "older_shares": 17,
+      "arrival_gap_ns": 151777,
+      "older_left_at_timestamp_end": 17
+    },
+    {
+      "row": 35347,
+      "maker": 46741010,
+      "added": 35316,
+      "first": 46740975,
+      "first_added": 35314,
+      "older_shares": 17,
+      "arrival_gap_ns": 151777,
+      "older_left_at_timestamp_end": 17
+    },
+    {
+      "row": 52631,
+      "maker": 58356900,
+      "added": 52630,
+      "first": 58355377,
+      "first_added": 52623,
+      "older_shares": 18,
+      "arrival_gap_ns": 162681094,
+      "older_left_at_timestamp_end": 18
+    },
+    {
+      "row": 70014,
+      "maker": 72106186,
+      "added": 70012,
+      "first": 72106166,
+      "first_added": 70004,
+      "older_shares": 100,
+      "arrival_gap_ns": 880001,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 81035,
+      "maker": 80940798,
+      "added": 81033,
+      "first": 80940751,
+      "first_added": 81028,
+      "older_shares": 100,
+      "arrival_gap_ns": 491508,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 97901,
+      "maker": 91126670,
+      "added": 97893,
+      "first": 91126075,
+      "first_added": 97890,
+      "older_shares": 1,
+      "arrival_gap_ns": 119894554,
+      "older_left_at_timestamp_end": 1
+    },
+    {
+      "row": 97902,
+      "maker": 91126670,
+      "added": 97893,
+      "first": 91126075,
+      "first_added": 97890,
+      "older_shares": 1,
+      "arrival_gap_ns": 119894554,
+      "older_left_at_timestamp_end": 1
+    },
+    {
+      "row": 99048,
+      "maker": 91914842,
+      "added": 98970,
+      "first": 91914778,
+      "first_added": 98966,
+      "older_shares": 100,
+      "arrival_gap_ns": 264835,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 183348,
+      "maker": 151906233,
+      "added": 183347,
+      "first": 151906225,
+      "first_added": 183342,
+      "older_shares": 100,
+      "arrival_gap_ns": 371647,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 228037,
+      "maker": 184800554,
+      "added": 228033,
+      "first": 184800552,
+      "first_added": 228031,
+      "older_shares": 800,
+      "arrival_gap_ns": 138975,
+      "older_left_at_timestamp_end": 225
+    },
+    {
+      "row": 287483,
+      "maker": 223026738,
+      "added": 287479,
+      "first": 223026727,
+      "first_added": 287477,
+      "older_shares": 100,
+      "arrival_gap_ns": 114303,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 304088,
+      "maker": 234077740,
+      "added": 304087,
+      "first": 234077732,
+      "first_added": 304084,
+      "older_shares": 100,
+      "arrival_gap_ns": 149639,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 306451,
+      "maker": 235551500,
+      "added": 306450,
+      "first": 235551498,
+      "first_added": 306448,
+      "older_shares": 100,
+      "arrival_gap_ns": 130762,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 325561,
+      "maker": 248779782,
+      "added": 325557,
+      "first": 248779727,
+      "first_added": 325506,
+      "older_shares": 100,
+      "arrival_gap_ns": 7585884,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 325562,
+      "maker": 248779782,
+      "added": 325557,
+      "first": 248779727,
+      "first_added": 325506,
+      "older_shares": 100,
+      "arrival_gap_ns": 7585884,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 325563,
+      "maker": 248779854,
+      "added": 325560,
+      "first": 248779727,
+      "first_added": 325506,
+      "older_shares": 100,
+      "arrival_gap_ns": 22671694,
+      "older_left_at_timestamp_end": 0
+    },
+    {
+      "row": 374475,
+      "maker": 271938899,
+      "added": 374474,
+      "first": 271938898,
+      "first_added": 374472,
+      "older_shares": 100,
+      "arrival_gap_ns": 27337,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 376981,
+      "maker": 273293773,
+      "added": 376946,
+      "first": 272942618,
+      "first_added": 376370,
+      "older_shares": 100,
+      "arrival_gap_ns": 16889459365,
+      "older_left_at_timestamp_end": 100
+    },
+    {
+      "row": 376982,
+      "maker": 273293773,
+      "added": 376946,
+      "first": 272942618,
+      "first_added": 376370,
+      "older_shares": 100,
+      "arrival_gap_ns": 16889459365,
+      "older_left_at_timestamp_end": 89
+    },
+    {
+      "row": 397291,
+      "maker": 285429388,
+      "added": 397283,
+      "first": 285429382,
+      "first_added": 397281,
+      "older_shares": 100,
+      "arrival_gap_ns": 121340,
+      "older_left_at_timestamp_end": 100
+    }
+  ],
+  "sha256": [
+    "6562394b996138d5c4527b1282e77a1a385e844110550c34628fbd73bc5411e5",
+    "ed75450031996e81bdc5fc985f6afe6851c81d7b2b39bccf13c56d845fe6ff5d"
+  ]
+}
