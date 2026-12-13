@@ -44,14 +44,18 @@ samples from June 21, 2012. This count excludes each opening snapshot and
 found 30 executions where a known older order remained at the same
 displayed price. Matching depth alone cannot verify who got filled.
 
-The [historical study](docs/historical.md) tests whether order flow
-predicts the next ten-second move. A [separate 59-session comparison](docs/sessions.md)
-tests the rate of reported trades across dates.
+## Does queue size predict executions?
 
-The [quote generator](docs/quote-flow.md) samples morning changes and
-checks the resulting paths against afternoon data. Conditioning on queue
-sizes improved the fit to displayed size on both stocks. The generator
-still underestimated the frequency of executions.
+A model fitted on one morning improved the [afternoon execution score](docs/historical.md)
+for both stocks. On [four later Nasdaq BX dates](docs/bx.md), AAPL's
+three queue bands beat a constant rate only once. GOOG had too few
+executions to fit all three bands. The [59-session comparison](docs/sessions.md)
+uses aggregate trade counts and answers a different question.
+
+The [quote generator](docs/quote-flow.md) replays synthetic orders
+through the engine. Updating execution odds every half-hour reduced
+execution-share error on both stocks. Carrying forward the previous
+share was more accurate, and the generator still missed the closing surge.
 
 ## When do auction rules change the price?
 

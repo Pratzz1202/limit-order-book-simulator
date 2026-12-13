@@ -9,12 +9,14 @@ import subprocess
 from collections import Counter, defaultdict
 from itertools import zip_longest
 from pathlib import Path
+from statistics import mean, median
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from feed_time import NS, clock, parse_ns
 from measure_flow import END, SPLIT, START, band, digest
 
+HALF_HOUR = 1800 * NS
 SEEDS = (7, 42, 1202, 9913, 86753)
 
 
@@ -85,26 +87,37 @@ def fit(training):
     return pools
 
 
-def draw(rng, pool, q):
+def draw(rng, pool, q, odds=1.0):
     if not pool:
         return None
-    candidate = rng.choice(pool)
-    if candidate.legal(q):
-        return candidate
+    if odds == 1.0:
+        candidate = rng.choice(pool)
+        if candidate.legal(q):
+            return candidate
+        legal = [s for s in pool if s.legal(q)]
+        return rng.choice(legal) if legal else None
+
+    # Rejection sampling avoids scanning a large pool on every change.
+    # The exact fallback uses the same weights even when few moves are legal.
+    for _ in range(8):
+        step = rng.choice(pool)
+        if step.legal(q) and rng.random() * max(1, odds) < (odds if step.trade else 1):
+            return step
     legal = [s for s in pool if s.legal(q)]
-    return rng.choice(legal) if legal else None
+    weights = [odds if s.trade else 1 for s in legal]
+    return rng.choices(legal, weights)[0] if legal else None
 
 
-def generate(pools, seed_quote, count, seed, conditioned):
+def generate(pools, seed_quote, count, seed, conditioned, odds=1.0):
     rng = random.Random(seed)
     q = seed_quote._replace(time=START, trade=False)
     path = [q]
     fallbacks = 0
     for _ in range(count):
-        step = draw(rng, pools.get(state_key(q)), q) if conditioned else None
+        step = draw(rng, pools.get(state_key(q)), q, odds) if conditioned else None
         if step is None:
             fallbacks += int(conditioned)
-            step = draw(rng, pools.get(q.spread), q)
+            step = draw(rng, pools.get(q.spread), q, odds)
         if step is None:
             raise ValueError(f"no legal training transition at spread {q.spread}")
         i = step.side
@@ -213,6 +226,52 @@ def compare(path, reference):
                 wait_ms=round(wait / 1e6, 5), fills=sum(q.trade for q in path[1:]))
 
 
+def execution_odds(changes):
+    trades = sum(q.trade for q in changes)
+    if trades == 0 or trades == len(changes):
+        raise ValueError("need both executions and other changes to estimate odds")
+    return trades / (len(changes) - trades)
+
+
+def previous_odds(quotes, start):
+    previous = [q for q in quotes if start - HALF_HOUR <= q.time < start]
+    return execution_odds(previous)
+
+
+def calibrate(train, test, pools, engine, folder, count):
+    morning = execution_odds(train[1:])
+    quotes = train + test
+    rows = []
+    for start in range(SPLIT, END, HALF_HOUR):
+        stop = min(start + HALF_HOUR, END)
+        prior = previous_odds(quotes, start)
+        factor = prior / morning
+        observed = [q for q in test if start <= q.time < stop]
+        reference = distribution(observed)
+        if not all(sum(c.values()) for c in reference):
+            raise ValueError("insufficient changes in evaluation block")
+        row = dict(start=clock(start), end=clock(stop), changes=len(observed),
+                   executions=sum(q.trade for q in observed), multiplier=round(factor, 6),
+                   previous_share=round(prior / (1 + prior), 8))
+        for name, odds in (("frozen", 1.0), ("rolling", factor)):
+            scores = []
+            for seed in SEEDS:
+                path, misses = generate(pools, train[0], count, f"{start}-{seed}", True, odds)
+                verify(engine, folder, path)
+                scores.append(dict(fallback=misses, **compare(path, reference)))
+            row[name] = {k: median(s[k] for s in scores) for k in scores[0]}
+            row[name]["fills_by_seed"] = [s["fills"] for s in scores]
+        rows.append(row)
+
+    def error(row, name):
+        share = row["previous_share"] if name == "previous" else row[name]["fills"] / count
+        return abs(share - row["executions"] / row["changes"])
+
+    errors = {name: round(100 * mean(error(r, name) for r in rows), 5)
+              for name in ("previous", "frozen", "rolling")}
+    return dict(seeds=SEEDS, mae_percentage_points=errors, blocks=rows)
+
+
 def run(args):
     subprocess.run([args.build / "lobster_depth", args.messages, args.orderbook],
                    check=True, stdout=subprocess.DEVNULL)
@@ -223,21 +282,25 @@ def run(args):
     train = [q for q in quotes if START <= q.time < SPLIT]
     test = [q for q in quotes if SPLIT <= q.time < END]
     pools = fit(train)
-    reference = distribution(test)
-    if not all(sum(counter.values()) for counter in reference):
-        raise ValueError("insufficient test data")
     report = {"sha256": [digest(args.messages), digest(args.orderbook)],
-              "training_changes": len(train) - 1, "test_changes": len(test) - 1,
-              "test_fills": sum(q.trade for q in test[1:]),
-              "training_vs_test": compare(train, reference),
-              "changes_per_path": args.events, "runs": []}
+              "training_changes": len(train) - 1}
     with TemporaryDirectory() as work:
         folder = Path(work)
         (folder / "data").mkdir()
+        engine = args.build.resolve() / "orderbook_simulator"
+        if args.calibrate:
+            report["changes_per_path"] = args.events
+            report.update(calibrate(train, test, pools, engine, folder, args.events))
+            return report
+        reference = distribution(test)
+        if not all(sum(counter.values()) for counter in reference):
+            raise ValueError("insufficient test data")
+        report.update(test_changes=len(test) - 1, test_fills=sum(q.trade for q in test[1:]),
+                      training_vs_test=compare(train, reference), changes_per_path=args.events, runs=[])
         for seed in SEEDS:
             for conditioned in (False, True):
                 path, fallback = generate(pools, train[0], args.events, seed, conditioned)
-                feed = verify(args.build.resolve() / "orderbook_simulator", folder, path)
+                feed = verify(engine, folder, path)
                 if args.out and seed == 42 and conditioned:
                     with args.out.open("xb") as target, feed.open("rb") as source:
                         shutil.copyfileobj(source, target)
@@ -252,7 +315,9 @@ if __name__ == "__main__":
     parser.add_argument("orderbook", type=Path)
     parser.add_argument("--build", default=Path("build"), type=Path)
     parser.add_argument("--events", type=int, default=20000)
-    parser.add_argument("--out", type=Path, help="save the verified queue-conditioned seed 42 feed")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--calibrate", action="store_true", help="test lagged execution odds by half-hour")
+    mode.add_argument("--out", type=Path, help="save the verified queue-conditioned seed 42 feed")
     args = parser.parse_args()
     if args.events < 1:
         parser.error("--events must be positive")

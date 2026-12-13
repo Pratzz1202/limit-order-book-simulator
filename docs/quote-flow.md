@@ -76,3 +76,55 @@ python3 scripts/quote_flow.py "$m" "$b" --events 20000 --out build/quotes-feed.t
 The [generator](../scripts/quote_flow.py) requires whole-cent best prices
 and uses only the Python standard library. The separate `orderbook_gen`
 remains the throughput stress workload.
+
+## Does recent activity improve execution frequency?
+
+Yes, with a cost. Updating execution odds reduced the mean absolute error
+in the share of quote changes caused by visible executions. Simply carrying
+forward the last observed share did better on this metric. That baseline
+produces a number but cannot generate orders.
+
+| Stock | Frozen generator | Updated odds | Previous share |
+| --- | ---: | ---: | ---: |
+| [AAPL](../results/aapl-calibration.json) | 6.43 pp | 4.82 pp | 3.63 pp |
+| [GOOG](../results/goog-calibration.json) | 6.88 pp | 5.50 pp | 4.18 pp |
+
+Each of six afternoon blocks has equal weight. Take the median share
+over five paths in each block before computing absolute errors in
+percentage points. Count every change timestamped in the block, including
+the first. The last block ends at 15:59:50. The model missed the surge
+in that block on both stocks. AAPL reached 34.79% against 18.42% generated.
+GOOG reached 33.08% against 16.68%.
+
+The [queue-reactive model](https://arxiv.org/pdf/1312.0563) motivates
+conditioning on the book before an event. [Cont, Kukanov and Stoikov](https://arxiv.org/pdf/1011.6402)
+use half-hour intervals for price impact. We borrow that interval length
+for a separate experiment. The odds adjustment is our own heuristic.
+
+1. Keep the morning transition pools fixed. At the start of each block
+   compute execution odds (executions divided by other changes) in the
+   **preceding** 30 minutes. Divide by morning odds. No observation from
+   the block being scored enters this multiplier.
+2. Weight each legal morning execution by that multiplier and each other
+   legal change by one. Apply the same rule if the queue bands have no
+   legal move and sampling falls back to spread alone. The frozen control
+   keeps all weights at one.
+3. Restart each path from the same morning quote. Generate 5,000 changes
+   per block and seed, independent of the observed count or elapsed time.
+   Replay both variants through the engine. Across both stocks, 600,000
+   changes and 93,584 fills passed the checks above.
+
+This is an **online** comparison following inspection of the original
+one-day results. It measures execution share per change. The [BX study](bx.md)
+measures executions per second of displayed liquidity. Neither statistic
+is a strategy's fill probability.
+
+Following [Vyetrenko et al.](https://arxiv.org/abs/1912.04941), check
+other distributions too. Mean block errors for GOOG rose from 8.03 to
+8.48 cents for spread, 43.29 to 44.86 shares for size and 178.76 to
+182.90 ms for waits. AAPL size error fell from 36.96 to 35.66 shares.
+The adjustment remains optional.
+
+```sh
+python3 scripts/quote_flow.py "$m" "$b" --calibrate --events 5000
+```

@@ -1,16 +1,19 @@
 """Per-price FIFO audit and synthetic top-of-book paths with known outcomes."""
 
+import random
 import sys
 import unittest
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from audit_fifo import audit
 from convert_itch_to_engine import make_time_converter
 from feed_time import clock, parse_ns
-from quote_flow import START, Quote, distance, distribution, fit, generate, verify
+from quote_flow import (HALF_HOUR, SPLIT, START, Quote, Step, calibrate, distance, distribution,
+                        draw, fit, generate, previous_odds, verify)
 
 
 def event(t, kind, oid, size, price=100):
@@ -61,6 +64,43 @@ class AuditTest(unittest.TestCase):
 
 
 class PathTest(unittest.TestCase):
+    def test_lagged_odds_exclude_current_and_future_blocks(self):
+        q = Quote(SPLIT, (102, 100), (20, 30))
+        sample = [q._replace(time=SPLIT-HALF_HOUR-1, trade=True),
+                  q._replace(time=SPLIT-HALF_HOUR, trade=True),
+                  q._replace(time=SPLIT-1), q._replace(time=SPLIT-1), q]
+        self.assertEqual(previous_odds(sample, SPLIT), 0.5)
+        self.assertEqual(previous_odds(sample + [q._replace(trade=True)], SPLIT), 0.5)
+        with self.assertRaises(ValueError):
+            previous_odds([q], SPLIT)
+
+    def test_odds_only_weight_legal_moves(self):
+        q = Quote(START, (102, 100), (20, 30))
+        trade = Step(1, 0, 2, 10, False, True)
+        cancel = trade._replace(trade=False)
+        invalid = trade._replace(size=20)
+        rng = random.Random(7)
+        pool = [trade, cancel, invalid]
+        moves = Counter(draw(rng, pool, q, 3) for _ in range(10000))
+        self.assertEqual(moves[invalid], 0)
+        self.assertAlmostEqual(moves[trade] / 10000, 0.75, delta=0.025)
+        self.assertIsNone(draw(rng, [invalid], q, 3))
+
+    def test_half_hour_evaluation(self):
+        def pair(t):
+            return [Quote(t, (103, 100), (2, 5)), Quote(t+1, (103, 100), (1, 5), True)]
+
+        start = SPLIT - HALF_HOUR
+        train = [Quote(start-1, (103, 100), (1, 5))] + pair(start)
+        test = [q for i in range(6) for q in pair(SPLIT + i * HALF_HOUR)]
+        with TemporaryDirectory() as tmp, patch("quote_flow.SEEDS", (7,)):
+            work = Path(tmp)
+            (work / "data").mkdir()
+            result = calibrate(train, test, fit(train), ENGINE, work, 4)
+        self.assertEqual(len(result["blocks"]), 6)
+        self.assertEqual(result["blocks"][-1]["end"], "15:59:50")
+        self.assertEqual(result["mae_percentage_points"], dict(previous=0, frozen=0, rolling=0))
+
     def test_distributions(self):
         a = Quote(START, (104, 100), (20, 10))
         b = Quote(START + 3, (103, 100), (5, 10))

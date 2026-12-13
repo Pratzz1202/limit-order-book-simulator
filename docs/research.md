@@ -60,8 +60,8 @@ input distributions and dependencies can change the work being timed.
 recommends finding what actually limits a benchmark. We separated
 auction close, failed and filled orders, and price insertion and removal.
 A [mixed-workload control](../results/scaling.md) measures the cost to other
-paths. These measurements use one host. No hardware-counter explanation
-or platform-independent ranking is inferred.
+paths. [Hardware counters](../results/profile.md) cover the matching
+loop on one host. The ranking can change with hardware and workload.
 
 ## What the historical samples show
 
@@ -70,13 +70,16 @@ that entered the observable window. On both stocks, order flow captured
 part of the same ten-second price move. Using the previous interval's
 flow failed to improve on predicting no change.
 
-Queue size improved the score for visible execution rates on both
-stocks. The [59-session test](sessions.md) measures aggregate trade
-arrivals. Further order-level dates are needed to test the conditional
-rates. The
-[queue study](queues.md) records conflicts between observed IDs and FIFO.
-Compare spreads, depth and waiting times on held-out days using the
-diagnostics in [Vyetrenko et al.](https://arxiv.org/abs/1912.04941).
-A study where other participants react to a new order would also need
-explicit message timing and interaction, as in
+Queue size improved afternoon execution scores on that day. The
+[follow-up on Nasdaq BX](bx.md) uses the pre-event queue and exposure
+time from the [queue-reactive model](https://arxiv.org/pdf/1312.0563).
+The benefit varied across dates. The [59-session test](sessions.md)
+measures aggregate trade arrivals. The [queue study](queues.md)
+records conflicts between observed IDs and FIFO.
+
+The [quote generator](quote-flow.md) tracks spread, depth and waiting
+times alongside execution frequency. [Vyetrenko et al.](https://arxiv.org/abs/1912.04941)
+motivate checking multiple properties. Updating execution odds improved
+one measure while worsening others. Studying how participants respond to
+a new order would need explicit message timing and interaction, as in
 [ABIDES](https://arxiv.org/abs/1904.12066).
