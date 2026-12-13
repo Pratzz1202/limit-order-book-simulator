@@ -1,5 +1,7 @@
 # Proposal 01: Latency-Aware Closed-Loop Replay & Empirical Queue Calibration
 
+> **Roadmap Stage:** Stage 3 — **QT + Full-Stack QD** (ACM ICAIF / Microstructure Research Track; executes after PRs #1–#4 and Proposal 04, paired with Proposal 03).
+
 ## 1. Gap & Evidence in Current Codebase
 - `MatchingEngine` (`include/app/engine.h`), `tools/lobster_depth.cpp`, and `scripts/quote_flow.py` operate strictly as **open-loop event replayers**: messages execute sequentially at their feed timestamps with zero simulated network latency, zero trading agent loop, and zero counterfactual market response (`docs/research.md:83-85`).
 - `scripts/queue_study.py` tracks **8,482 AAPL and 4,097 GOOG named joins** (`results/aapl-queue.json`, `results/goog-queue.json`) against deterministic `optimistic` (`150` AAPL / `51` GOOG premature errors) and `pessimistic` (`61` AAPL / `25` GOOG missed fills) queue-ahead bounds (`docs/queues.md:67-81`), without calibrating or evaluating any probabilistic cancellation estimator against the named MBO ground truth.
@@ -31,6 +33,7 @@ domain <- feed, io <- app <- sim <- runtime
   - `BookEventSink` snapshots / trade notifications arrive at `StrategyAgent::onMarketData(ev, t_rx)` at $t_{\text{rx}} = t_{\text{exch}} + \delta_{\text{feed}}(t_{\text{exch}})$.
   - Agent actions emitted at $t_{\text{rx}}$ arrive at `MatchingEngine::processEvent` at $t_{\text{arr}} = t_{\text{rx}} + \delta_{\text{order}}(\lambda_t)$, where $\delta_{\text{order}}$ supports constant, empirical distribution, or message-rate-interpolated (`IntpOrderLatency`) curves.
 - **Agent Order Namespace Isolation:** Partition simulated agent order IDs into a reserved high/negative range or separate ID offset (preventing collisions with historical tape IDs in `OrderBook::idIndex_`) and tag `Order::owner = "SIM_AGENT"` so `TradeEvent` separates agent fills from historical tape trades cleanly.
+- **Python Strategy Interface (`nanobind` / `pybind11`):** Expose thin bindings over `SimClock` / `EventScheduler` / `MatchingEngine` (enabled via `-DORDERBOOK_BUILD_PYTHON=ON`) so rapid QT/QD strategy prototyping and queue-model experiments run in Python without touching the C++ hot path.
 
 ### B. Empirical Calibration of L2 Queue-Position Models (`scripts/queue_study.py`)
 Leverage the existing `8,482` AAPL and `4,097` GOOG named-order joins in `scripts/queue_study.py` (which currently only count deterministic `optimistic` vs `pessimistic` misses) to benchmark L2 queue estimators directly against MBO ground truth:
@@ -51,7 +54,8 @@ Provide two explicit replay modes when simulated agent orders interact with a hi
 - Reuses `OrderBook` + `BookEventSink` directly inside `sim/` instead of building a parallel Python matching model.
 
 ## 5. Falsifiable Acceptance Criteria
-1. **Zero-latency vs realistic-latency falsification test:** On a synthetic passive market-making benchmark, increasing $\delta_{\text{feed}} + \delta_{\text{order}}$ from `0` to `50 µs` must strictly reduce markout / adverse-selection-adjusted PnL (eliminating zero-latency sniping artifact).
-2. **Queue estimator out-of-sample calibration:** On held-out afternoon AAPL/GOOG named LOBSTER joins, at least one calibrated probabilistic model (`PowerProbQueueModel` or particle filter) must achieve lower Brier score on `fill_before_cancel_or_price_leave` and lower MAE on fill timestamp than both deterministic `optimistic`/`pessimistic` bounds and `n=1` proportional.
-3. **Multi-order tracking parity:** Removing the one-order-per-side lock in `queue_study.py` must reproduce identical conflict IDs to `audit_fifo.py` (`25` AAPL, `5` GOOG) while increasing tracked sample coverage without altering deterministic FIFO violation logic.
-4. **Determinism:** Given fixed `(tape, seed, latency_config)`, two `sim` runs must produce byte-identical `events.csv`, `trades.csv`, and agent fill logs.
+1. **Multi-regime dataset bar (required for publication claims):** All empirical queue-calibration and strategy-ablation tables must evaluate across **multi-month, multi-stock modern MBO data** (e.g., 20+ tickers spanning small-tick and large-tick regimes and high-/low-volatility sessions via ITCH/Databento/modern LOBSTER)—not solely the 1-day June 21, 2012 AAPL/GOOG pair.
+2. **Passive market-making adverse-selection ablation (QT benchmark):** Run an inventory-skewed passive market-making benchmark across three simulator fidelity tiers (`0` latency + naive L2 $\to$ asymmetric `(feedDelayNs, orderDelayNs)` $\to$ calibrated L2 queue / MBO ground truth + Proposal 03 `Price-Display-Time`) and measure how each simplification shifts fill rate, 1s/10s markout, and realized PnL. Increasing $\delta_{\text{feed}} + \delta_{\text{order}}$ from `0` to `20–100 µs` must strictly degrade markout-adjusted PnL (falsifying zero-latency sniping artifacts).
+3. **Queue estimator out-of-sample calibration:** On held-out MBO joins (starting with the existing `8,482` AAPL + `4,097` GOOG pairs and scaling to the multi-regime set), at least one calibrated probabilistic model (`PowerProbQueueModel` or particle filter) must achieve lower Brier score on `fill_before_cancel_or_price_leave` and lower MAE on fill timestamp than both deterministic `optimistic`/`pessimistic` bounds and `n=1` proportional.
+4. **Multi-order tracking parity:** Removing the one-order-per-side lock in `queue_study.py` must reproduce identical conflict IDs to `audit_fifo.py` (`25` AAPL, `5` GOOG) while increasing tracked sample coverage without altering deterministic FIFO violation logic.
+5. **Determinism:** Given fixed `(tape, seed, latency_config)`, two `sim` runs (C++ or Python binding) must produce byte-identical `events.csv`, `trades.csv`, and agent fill logs.
