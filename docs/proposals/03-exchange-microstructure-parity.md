@@ -1,5 +1,7 @@
 # Proposal 03: Exchange Microstructure Parity (Display Priority, Pro-Rata, Auction Collars & Halts)
 
+> **Roadmap Stage:** Stage 3 — **QT Microstructure & Matching Parity** (pairs directly with Proposal 01 for the **ACM ICAIF** / *Quantitative Finance* backtest-distortion ablation; executes after PRs #1–#4 and Proposal 04).
+
 ## 1. Gap & Evidence in Current Codebase
 - `docs/queues.md:26-39` documented **30 visible executions** in AAPL (`25`) and GOOG (`5`) where an older identified order remained at the same displayed price, explicitly noting Nasdaq filing `34-67024` (orders whose ranked price/priority differs from displayed state). Yet `OrderBook` (`include/domain/orderbook.h`, `src/domain/orderbook.cpp`) models only strict `Price > Time` with displayed orders and single-order iceberg reserves:
   - No `HIDDEN` (non-displayed) order type, no `POST_ONLY` / price-to-comply modifier, and no `MIDPOINT_PEG` hidden matching inside the spread (`OrderBook::computePegPrice` clamps pegged orders strictly onto displayed prices and matches them at equal priority with non-pegged displayed liquidity).
@@ -55,3 +57,4 @@ Add `MatchPolicy` to `EngineConfig` (`include/app/engine.h`) and `OrderBook`:
    - `SPLIT_FIFO_PRO_RATA`: Total filled quantity equals $\min(\text{incoming}, \text{levelQty})$ across 10,000 randomized tests with zero rounding leakage.
    - `CLOSEST_TO_REFERENCE` auction tie-break: eliminates the asymmetric `mean_offset_ticks = +0.0556` bias observed in `tools/auction_study.cpp` under `reflectBooks()`.
 3. **Invariants under mixed state transitions:** `OrderBook::checkInvariants()` must pass after random sequences of `CONTINUOUS <-> HALTED <-> AUCTION` transitions, `POST_ONLY` rejections/slides, and `MOC`/`IO` uncrosses across all three book backends (`MAP`, `FLAT`, `LADDER`).
+4. **Ablation integration (Proposal 01):** Quantify on multi-regime MBO data how enabling `PRICE_DISPLAY_TIME` (vs. strict `PRICE_TIME`) and `CLOSEST_TO_REFERENCE` auction tie-breaks alters passive queue fill rates and 1s/10s markouts relative to MBO ground truth.
