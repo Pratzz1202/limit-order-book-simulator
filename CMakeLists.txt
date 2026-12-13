@@ -102,6 +102,12 @@ endif()
 if(ORDERBOOK_BUILD_BENCH)
   add_executable(orderbook_bench bench/bench_main.cpp)
   target_link_libraries(orderbook_bench PRIVATE orderbook_core orderbook_flags)
+
+  add_executable(orderbook_latency_bench bench/latency.cpp)
+  target_link_libraries(orderbook_latency_bench PRIVATE orderbook_core orderbook_flags)
+
+  add_executable(orderbook_scaling_bench bench/scaling.cpp)
+  target_link_libraries(orderbook_scaling_bench PRIVATE orderbook_core orderbook_flags)
 endif()
 
 if(ORDERBOOK_BUILD_TOOLS)

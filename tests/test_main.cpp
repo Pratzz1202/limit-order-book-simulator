@@ -1057,8 +1057,8 @@ TEST_CASE(test_level_size_exceeds_one_order) {
         book.setEventSink(sink);
         for (int id = 1; id <= 4; ++id) {
             const bool buy = id <= 2;
-            Order o(id, "", buy ? OrderSide::BUY : OrderSide::SELL, OrderType::LIMIT,
-                    TimeInForce::GTC, buy ? 10000 : 10100, id % 2 ? INT32_MAX : id);
+            Order o(id, "", buy ? OrderSide::BUY : OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC,
+                    buy ? 10000 : 10100, id % 2 ? INT32_MAX : id);
             REQUIRE(book.addOrder(o).ok());
         }
         const int64_t maxOrder = INT32_MAX;
