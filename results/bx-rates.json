@@ -1,0 +1,245 @@
+{
+  "2019-07-30": {
+    "sha256": "a0a057010cc5172cfaf2d8a7b4d5f133557fa47b3a5837fcf985b6e5533e50eb",
+    "AAPL": {
+      "side_ns": [
+        45217397767519,
+        1172058360415,
+        370543872066
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        1699,
+        266,
+        191
+      ],
+      "away": 0
+    },
+    "GOOG": {
+      "side_ns": [
+        46379728931589,
+        380165558060,
+        105510351
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        329,
+        24,
+        0
+      ],
+      "away": 0
+    }
+  },
+  "2019-08-30": {
+    "sha256": "99b08ce5e0e860246e1d6716394513a06845ed632c8dc838b807d43f4c756fa0",
+    "AAPL": {
+      "side_ns": [
+        45925085388053,
+        744244727206,
+        90669884741
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        3021,
+        240,
+        129
+      ],
+      "away": 0,
+      "three_bands": {
+        "nats_per_event": 0.085657,
+        "count_gain": -0.041578,
+        "allocation_gain": 0.127235,
+        "expected": 1941.23,
+        "flat_expected": 2156.0
+      },
+      "two_bands": {
+        "nats_per_event": 0.074096,
+        "count_gain": -0.034731,
+        "allocation_gain": 0.108826,
+        "expected": 1972.94,
+        "flat_expected": 2156.0
+      }
+    },
+    "GOOG": {
+      "side_ns": [
+        46683824147351,
+        75595500486,
+        580352163
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        70,
+        22,
+        7
+      ],
+      "away": 0,
+      "three_bands": null,
+      "two_bands": {
+        "nats_per_event": 0.750092,
+        "count_gain": 0.122611,
+        "allocation_gain": 0.627481,
+        "expected": 335.96,
+        "flat_expected": 353.0
+      }
+    }
+  },
+  "2019-10-30": {
+    "sha256": "0dca86f76483fdef6070a791c39085ddf6a4d8bdbf51440bf69162cdb747371e",
+    "AAPL": {
+      "side_ns": [
+        42798742027966,
+        2918167377718,
+        1043090594316
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        1350,
+        189,
+        50
+      ],
+      "away": 0,
+      "three_bands": {
+        "nats_per_event": -0.318724,
+        "count_gain": -0.146123,
+        "allocation_gain": -0.172601,
+        "expected": 2808.07,
+        "flat_expected": 2156.0
+      },
+      "two_bands": {
+        "nats_per_event": -0.28783,
+        "count_gain": -0.13895,
+        "allocation_gain": -0.14888,
+        "expected": 2781.65,
+        "flat_expected": 2156.0
+      }
+    },
+    "GOOG": {
+      "side_ns": [
+        46613272415716,
+        146727584284,
+        0
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        139,
+        3,
+        0
+      ],
+      "away": 0,
+      "three_bands": null,
+      "two_bands": {
+        "nats_per_event": 0.076066,
+        "count_gain": 0.054367,
+        "allocation_gain": 0.021699,
+        "expected": 339.92,
+        "flat_expected": 353.0
+      }
+    }
+  },
+  "2019-12-30": {
+    "sha256": "b7a56dafeaa8300308e24828b21f5595909b0fff3b5182b5c2f160917f76302f",
+    "AAPL": {
+      "side_ns": [
+        41824035421462,
+        3379549236245,
+        1556415342293
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        1261,
+        88,
+        78
+      ],
+      "away": 0,
+      "three_bands": {
+        "nats_per_event": -0.640713,
+        "count_gain": -0.31388,
+        "allocation_gain": -0.326832,
+        "expected": 3140.76,
+        "flat_expected": 2156.0
+      },
+      "two_bands": {
+        "nats_per_event": -0.579593,
+        "count_gain": -0.273572,
+        "allocation_gain": -0.306021,
+        "expected": 3033.79,
+        "flat_expected": 2156.0
+      }
+    },
+    "GOOG": {
+      "side_ns": [
+        45789039664533,
+        970960335467,
+        0
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        65,
+        5,
+        0
+      ],
+      "away": 0,
+      "three_bands": null,
+      "two_bands": {
+        "nats_per_event": -0.378835,
+        "count_gain": -0.383112,
+        "allocation_gain": 0.004277,
+        "expected": 386.09,
+        "flat_expected": 353.0
+      }
+    }
+  },
+  "2020-01-30": {
+    "sha256": "88441729b65575d518b3e9132925a91f994182af9b5b45b60218296be0c257a8",
+    "AAPL": {
+      "side_ns": [
+        42136795253394,
+        1754142230331,
+        2869062516275
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        1859,
+        216,
+        54
+      ],
+      "away": 0,
+      "three_bands": {
+        "nats_per_event": -0.568391,
+        "count_gain": -0.139523,
+        "allocation_gain": -0.428868,
+        "expected": 3460.24,
+        "flat_expected": 2156.0
+      },
+      "two_bands": {
+        "nats_per_event": -0.317098,
+        "count_gain": -0.059772,
+        "allocation_gain": -0.257326,
+        "expected": 2952.89,
+        "flat_expected": 2156.0
+      }
+    },
+    "GOOG": {
+      "side_ns": [
+        46754264626025,
+        5735373975,
+        0
+      ],
+      "empty_side_ns": 0,
+      "executions": [
+        138,
+        0,
+        0
+      ],
+      "away": 0,
+      "three_bands": null,
+      "two_bands": {
+        "nats_per_event": 0.089793,
+        "count_gain": 0.090761,
+        "allocation_gain": -0.000968,
+        "expected": 332.02,
+        "flat_expected": 353.0
+      }
+    }
+  }
+}

@@ -36,11 +36,10 @@ head -n 47436 data/AAPL.csv > build/days.csv
 python3 scripts/session_rates.py build/days.csv --train 20
 ```
 
-## What remains untested?
+## Order-level comparisons
 
-The [queue-size experiment](historical.md#does-the-queue-size-improve-event-rates)
-has two symbols on **one** date. It cannot establish whether the
-visible execution rates by queue size hold up on later dates.
+The [BX study](bx.md) uses five dates of individual order messages.
+The original [LOBSTER comparison](historical.md) covers one date.
 
 The following command fits the first session once and scores subsequent
 ones without refitting. Use original LOBSTER filenames for the same
@@ -53,8 +52,5 @@ python3 scripts/measure_flow.py "$first_messages" "$first_book" \
   --later "$next_messages" "$next_book"
 ```
 
-The [quote generator](quote-flow.md) tests spread, size and waiting-time
-distributions on one date. For a multi-day study, compare a time-of-day baseline to a model
-that also conditions on queue size, using independent order-level
-sessions. Check realized spreads, queue sizes and interarrival times
-as well as counts.
+The [quote generator](quote-flow.md) still uses a single LOBSTER day.
+Testing generated paths on later sessions remains an open question.

@@ -61,8 +61,8 @@ midpoint changes. Negative values mean more error than predicting zero.
 
 ## Does the queue size improve event rates?
 
-Only visible executions improved on both stocks. That makes them the
-first candidate for a multi-day test before changing the generator.
+Only visible executions improved on both stocks. That result was less
+consistent in the [later-day BX test](bx.md).
 
 | Event at the existing best price | GOOG score gain | AAPL score gain |
 | --- | ---: | ---: |

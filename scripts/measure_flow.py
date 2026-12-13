@@ -92,14 +92,20 @@ def collect(messages, books):
     return train, test
 
 
+def compare_rates(counts, exposure, observed, elapsed):
+    """Frozen intensities per side-second and log score gain over one rate."""
+    if min(exposure) <= 0 or min(counts) <= 0 or not sum(observed):
+        raise ValueError("insufficient events or exposure to score without smoothing")
+    flat = sum(counts) * NS / sum(exposure)
+    rates = [n * NS / t for n, t in zip(counts, exposure)]
+    gain = sum(n * math.log(rate / flat) - (rate - flat) * t / NS
+               for rate, n, t in zip(rates, observed, elapsed))
+    return flat, rates, gain
+
+
 def rate_score(train, test, kind):
     counts, observed = train.counts[kind], test.counts[kind]
-    if min(train.exposure) == 0 or min(counts) == 0 or not sum(observed):
-        raise ValueError(f"insufficient {kind} events or exposure to score without smoothing")
-    flat = sum(counts) * NS / sum(train.exposure)
-    rates = [n * NS / t for n, t in zip(counts, train.exposure)]
-    gain = sum(n * math.log(rate / flat) - (rate - flat) * t / NS
-               for rate, n, t in zip(rates, observed, test.exposure))
+    flat, rates, gain = compare_rates(counts, train.exposure, observed, test.exposure)
     return dict(train_counts=counts, test_counts=observed, flat=round(flat, 6),
                 per_second=[round(r, 6) for r in rates], nats_per_event=round(gain / sum(observed), 6))
 
