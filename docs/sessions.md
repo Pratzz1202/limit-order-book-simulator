@@ -22,8 +22,9 @@ are third-party minute bars. The 59 complete dates contain 32,300,208
 reported trades. The script uses timestamps and trade counts only.
 These counts do not identify the venue, the resting side, displayed
 queue size, or individual fills. Dates are disjoint, but daily
-observations can be correlated. The score compares rates without
-assuming the counts follow a Poisson distribution exactly.
+observations can be correlated. The score compares rates against a deliberately
+simple constant-rate baseline (which mixes intraday shape with daily total
+volume drift) without assuming the counts follow a Poisson distribution exactly.
 
 ## Reproduce the minute test
 

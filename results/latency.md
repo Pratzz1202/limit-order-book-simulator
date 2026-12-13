@@ -12,8 +12,14 @@ nodes to the ordinary allocator.
 Each row reports the median of seven trial means and the median of
 seven within-trial percentiles, in nanoseconds. Each trial has 131,072
 samples after one warmup pass over the live orders. A pair of operations
-is one sample. Baseline is revision `12cfdd7`. [All trials](latency.csv)
-include maximums and the unreserved control.
+is one sample. Baseline is revision
+[`12cfdd7`](https://github.com/Pratzz1202/limit-order-book-simulator/commit/12cfdd794762ee0ea4909484d996ed417e3652b9);
+updated revision is
+[`685aa60`](https://github.com/Pratzz1202/limit-order-book-simulator/commit/685aa602bd4542fd67cd12c789e192643c2463fd).
+[All trials](latency.csv) include maximums and the unreserved control
+(measured for `Work::Replace` with shuffled IDs only). Note that `reduce`
+times one operation per sample while `cancel_add` and `fill_add` time two
+operations per sample.
 
 | 65,536 preallocated orders | Mean before → after | p99 before → after | p99.9 before → after |
 | --- | ---: | ---: | ---: |
@@ -48,7 +54,7 @@ CXX=clang++ python3 scripts/measure_latency.py > build/latency.csv
 
 The [script](../scripts/measure_latency.py) compiles the same driver
 twice with C++20, `-O3 -DNDEBUG` and alternates execution order. This
-run used Apple Clang 21 on arm64 macOS. Setup and allocation counts
+run used Apple Clang 21 on Apple M3 (arm64 macOS 26.4.1). Setup and allocation counts
 come from a separate pass. Timing includes two steady-clock reads and
 the allocator hooks with counting disabled. Measured times are quantized
 in roughly 42 ns steps. A reported zero for a fast operation means the

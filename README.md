@@ -38,8 +38,9 @@ cancellation with reason `NO_LIQUIDITY`. It produces no trade.
 
 ## Can the engine reproduce historical quotes?
 
-Each backend matched 10,817,087 price-and-size pairs in the AAPL and GOOG
-samples from June 21, 2012. This count excludes each opening snapshot and
+Each backend (`map`, `flat`, and `ladder` when run individually per the
+[historical study](docs/historical.md#reproduce)) matched 10,817,087
+price-and-size pairs in the AAPL and GOOG samples from June 21, 2012. This count excludes each opening snapshot and
 149,013 newly visible levels. The [order ID audit](docs/queues.md)
 found 30 executions where a known older order remained at the same
 displayed price. Matching depth alone cannot verify who got filled.

@@ -23,7 +23,11 @@ workloads differ in message mix as well as depth.
 
 The [benchmark](../bench/bench_main.cpp) reads cumulative process counters
 through macOS `proc_pid_rusage` immediately around the timed loop.
-This run used Apple Clang 21 on arm64 macOS in Release mode. Counts
+This run measured revision
+[`bfec452`](https://github.com/Pratzz1202/limit-order-book-simulator/commit/bfec4529f2a0499569825c4a9955760dd4a88719)
+using Apple Clang 21 on Apple M3 (arm64 macOS 26.4.1) in Release mode with a
+200,000-order pool (`--order-pool-mb 0 --order-pool-orders 200000`, unlike the
+128 MiB pool in [README](README.md)). Counts
 include candidate selection, clocks, sample collection and capacity
 eviction. Individual latency samples exclude selection and eviction.
 Operation generation, the final invariant check and percentile sorting

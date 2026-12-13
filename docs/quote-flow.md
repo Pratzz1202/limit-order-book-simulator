@@ -27,8 +27,8 @@ including gaps of zero.
 
 **What the models missed.** Among changes after the opening observation
 in each window, visible executions accounted for 18.5% of AAPL changes
-in training and 26.1% in evaluation. The queue model produced 17.3%.
-For GOOG the corresponding figures were 12.9%, 21.7% and 12.6%.
+in training and 26.1% in evaluation. The queue model produced a 5-seed median of
+17.3%. For GOOG the corresponding figures were 12.9%, 21.7% and 12.6% (median).
 The original morning and afternoon distributions also differed. On
 GOOG, using the morning size distribution directly gave an error of
 29.08 shares, lower than either generator. A closer fit to one metric
@@ -109,10 +109,12 @@ for a separate experiment. The odds adjustment is our own heuristic.
    legal change by one. Apply the same rule if the queue bands have no
    legal move and sampling falls back to spread alone. The frozen control
    keeps all weights at one.
-3. Restart each path from the same morning quote. Generate 5,000 changes
-   per block and seed, independent of the observed count or elapsed time.
-   Replay both variants through the engine. Across both stocks, 600,000
-   changes and 93,584 fills passed the checks above.
+3. Restart each path from the same morning quote (`train[0]` at `09:30:10`).
+   Generate 5,000 changes per block and seed, independent of each block's true
+   starting quote, duration, or observed event count. Replay both variants
+   through the engine. Across both stocks, 600,000 changes and 93,584 fills
+   passed the checks above. (Note: `--out` opens exclusively and fails if the
+   output file already exists.)
 
 This is an **online** comparison following inspection of the original
 one-day results. It measures execution share per change. The [BX study](bx.md)

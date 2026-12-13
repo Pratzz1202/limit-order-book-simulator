@@ -57,7 +57,10 @@ include the start and exclude the end. Empty bins stay in the sample.
 There are 1,259 training and 1,079 test bins. Lagging drops the first
 target in each period so no pair spans the split. Error reduction is
 one minus the sum of squared residuals divided by the sum of squared
-midpoint changes. Negative values mean more error than predicting zero.
+midpoint changes (a zero-change baseline, not a constant-drift
+intercept-only baseline). Negative values mean more error than predicting zero.
+Note that row 2 (`fixed`) excludes price-changing events from the RHS flow only,
+while leaving their price jumps in the LHS midpoint change.
 
 ## Does the queue size improve event rates?
 
