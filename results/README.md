@@ -1,5 +1,8 @@
 # Price-level storage benchmarks
 
+These measurements are from [05e1fd0](https://github.com/Pratzz1202/limit-order-book-simulator/commit/05e1fd0a42dd2024aea9dfcc1c08a5dac7cbf079).
+See the [paired measurements](scaling.md) for the updated engine.
+
 The ladder was fastest in both runs. It reserves a slot for every tick
 in a fixed price interval. Here that interval has only 1,001 ticks. A
 wider range or finer tick size increases its memory cost, and out-of-range

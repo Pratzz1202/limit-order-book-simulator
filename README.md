@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/Pratzz1202/limit-order-book-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/Pratzz1202/limit-order-book-simulator/actions/workflows/ci.yml)
 
-A C++20 matching engine with price–time priority. Replay the same orders
-through three price-level data structures and compare every fill, quote
-and order event.
+A C++20 matching engine for continuous trading and call auctions. Replay
+orders through three price-level data structures, check each fill against
+an independent model and test how the auction tie-break changes prices.
 
 ## Who gets filled first?
 
@@ -36,6 +36,21 @@ seq,symbol,timestamp,price,qty,buy_id,sell_id
 In `data/events.csv`, order 4 has an acknowledgement followed by a
 cancellation with reason `NO_LIQUIDITY`. It produces no trade.
 
+## When do auction rules change the price?
+
+A buyer bids 101 for five units and a seller asks 99 for five. Either
+submitted price clears all five units with zero imbalance. The simulator
+chooses 101. How often does that final rule matter?
+
+```sh
+./build/auction_study
+```
+
+Of 3,888 synthetic books that traded on a three-price grid, 396 still
+had a price tie after maximizing volume and minimizing absolute imbalance.
+The [auction experiment](docs/auctions.md) shows how to measure the
+difference by swapping the two sides and reflecting their prices.
+
 ## Matching rules
 
 - Orders match the best available price first and use FIFO within a level.
@@ -54,13 +69,19 @@ See the [replay guide](docs/replay.md) for input formats, outputs and sharding.
 
 ## Check correctness and performance
 
-The [replay test](tests/test_replay.py) generates 50,000 orders and order
-changes, then adds malformed input and a fill-or-kill order. It compares
-trades, three-level quotes and event logs byte for byte across the map,
-flat and ladder backends and a four-worker run with asynchronous output.
+- [Continuous matching](tests/test_matching.py) checks 50,000 messages
+  against a Python model, including fill IDs and three levels of depth.
+- [Auction checks](tests/test_auction.cpp) compare 5,097 books per backend
+  with an exhaustive price search and independent fill allocation.
+- [Replay](tests/test_replay.py) compares complete outputs across the map,
+  sorted vector, fixed-range ladder and a four-worker configuration.
+  The [500,000-message example](docs/replay.md#verify-the-synthetic-workload)
+  reconciles rejected edits with earlier fills.
 
-On ARM64 macOS, the ladder handled about 11 million operations per second
-in two synthetic single-threaded tests. Its price range is fixed in advance.
-The [benchmark results](results/README.md) include the workload, all 30
-measurements and the cost of that constraint. Timing excludes input parsing
-and output.
+On an Apple M3, closing a synthetic 2,047-price auction on the ladder
+took 82 µs after replacing repeated queue scans with a single price
+sweep. The earlier implementation took 13.73 ms. Ordinary mixed traffic
+showed no comparable improvement. The [benchmarks](results/scaling.md)
+include slower cases, memory costs, raw trials and reproduction commands.
+
+[Research and model limits](docs/research.md) · [Replay formats](docs/replay.md)

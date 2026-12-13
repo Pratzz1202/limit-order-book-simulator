@@ -82,3 +82,32 @@ and halt markers are skipped. This checks visible depth only.
 
 Use `./build/orderbook_simulator --help` for risk limits, output paths and
 queue settings. Install `requirements.txt` for plotting and YAML configuration.
+
+## Verify the synthetic workload
+
+The generator samples cancellation and replacement targets from recently
+submitted limit orders. A target may have filled already. The following
+run checks that each rejected edit refers to an order with zero remaining
+quantity. It also checks that neither side of any fill exceeds its balance.
+
+```sh
+mkdir -p build/replay
+./build/orderbook_gen --n 500000 --seed 42 --out build/replay/orders.txt
+./build/orderbook_simulator build/replay/orders.txt --check-invariants-every 5000 \
+  --quotes-depth 3 --quotes-all --latency-csv - \
+  --events-csv build/replay/events.csv --trades-csv build/replay/trades.csv \
+  --quotes-csv build/replay/quotes.csv
+python3 tests/check_generated.py build/replay
+```
+
+This input produced 159,448 trades, 471,145 quote rows and 500,000
+event rows. All 15,989 rejected cancels and 12,866 rejected replacements
+targeted fully filled orders. The map, flat and ladder outputs matched
+the original map implementation byte for byte. The checker assumes the
+generator's unique IDs and continuous trading. Use the independent
+[matching test](../tests/test_matching.py) for a feed that edits only
+live orders.
+
+Quantities in CSV quotes, depth and the CLI summary use 64-bit totals.
+For the C++ query methods, pass `int64_t` output variables for full size.
+Legacy `int` output variables saturate at `INT32_MAX`.
