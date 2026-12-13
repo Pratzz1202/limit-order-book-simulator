@@ -1049,6 +1049,86 @@ TEST_CASE(test_parser_boundaries) {
     REQUIRE_EQ(parser.parseLine("09:30:00 LIMIT BUY 1.005 5", 7).event.order.priceTicks, 101);
 }
 
+TEST_CASE(test_level_size_exceeds_one_order) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        RecordingSink sink(2);
+        OrderBook book(100, backend, 10000, 10100);
+        book.setEventSink(sink);
+        for (int id = 1; id <= 4; ++id) {
+            const bool buy = id <= 2;
+            Order o(id, "", buy ? OrderSide::BUY : OrderSide::SELL, OrderType::LIMIT,
+                    TimeInForce::GTC, buy ? 10000 : 10100, id % 2 ? INT32_MAX : id);
+            REQUIRE(book.addOrder(o).ok());
+        }
+        const int64_t maxOrder = INT32_MAX;
+        REQUIRE_EQ(sink.quotes.back().bidQty, maxOrder + 2);
+        REQUIRE_EQ(sink.quotes.back().askQty, maxOrder + 4);
+        REQUIRE_EQ(sink.quotes.back().bidQty, sink.bidDepth.front().qty);
+        REQUIRE_EQ(sink.quotes.back().askQty, sink.askDepth.front().qty);
+        double bid, ask;
+        int64_t bq = 0, aq = 0;
+        REQUIRE(book.bestBidAsk(bid, bq, ask, aq));
+        REQUIRE_EQ(bq, maxOrder + 2);
+        REQUIRE_EQ(aq, maxOrder + 4);
+    }
+}
+
+TEST_CASE(test_iceberg_reserve_follows_edits_and_expiration) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(1, backend, 1, 200);
+        book.setKeepTrades(true);
+        Order a(1, "", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTD, 100, 10, "", 5, 3);
+        Order b(2, "", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 100, 6, "", -1, 2);
+        REQUIRE(book.addOrder(a).ok());
+        REQUIRE(book.addOrder(b).ok());
+        REQUIRE(book.modifyOrder(1, 100, 7).ok());
+        REQUIRE(book.checkInvariants());
+        Order small(3, "", OrderSide::BUY, OrderType::LIMIT, TimeInForce::FOK, 100, 4);
+        REQUIRE_EQ(book.addOrder(small).filledQty, 4);
+        REQUIRE_EQ(book.trades().at(0).sellId, 1);
+        REQUIRE_EQ(book.trades().at(1).sellId, 2);
+        REQUIRE(book.modifyOrder(2, 101, 8).ok());
+        REQUIRE(book.checkInvariants());
+        Order tooBig(4, "", OrderSide::BUY, OrderType::LIMIT, TimeInForce::FOK, 100, 5);
+        REQUIRE_EQ(book.addOrder(tooBig).filledQty, 0);
+        REQUIRE_EQ(book.expireOrders(5).size(), 1u);
+        REQUIRE(book.checkInvariants());
+        REQUIRE(book.cancelOrder(2).ok());
+        REQUIRE(book.checkInvariants());
+        REQUIRE_EQ(book.orderCount(), 0u);
+    }
+}
+
+TEST_CASE(test_iceberg_reserve_moves_with_primary_peg) {
+    OrderBook book;
+    Order anchor(1, "", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 100, 1);
+    Order peg(2, "", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 9, "", -1, 2,
+              PegType::PRIMARY);
+    REQUIRE(book.addOrder(anchor).ok());
+    REQUIRE(book.addOrder(peg).ok());
+    REQUIRE(book.modifyOrder(1, 101, 1).ok());
+    REQUIRE(book.checkInvariants());
+    Order sweep(3, "", OrderSide::SELL, OrderType::LIMIT, TimeInForce::FOK, 101, 10);
+    REQUIRE_EQ(book.addOrder(sweep).filledQty, 10);
+    REQUIRE(book.checkInvariants());
+}
+
+TEST_CASE(test_large_sizes_in_changes_only_csv) {
+    const std::string file = "test_large_sizes.csv";
+    {
+        MatchingEngine engine({}, {});
+        engine.setQuotesCsvPath(file);
+        engine.processLine("09:30:00 LIMIT BUY 100 2147483647 id=1");
+        engine.processLine("09:30:01 LIMIT BUY 100 5 id=2");
+        engine.processLine("09:30:02 MARKET SELL 2 id=3");
+    }
+    const auto rows = readLines(file);
+    std::remove(file.c_str());
+    REQUIRE_EQ(rows.size(), 4u);
+    REQUIRE_EQ(splitCsv(rows[2]).at(4), std::string("2147483652"));
+    REQUIRE_EQ(splitCsv(rows[3]).at(4), std::string("2147483650"));
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;

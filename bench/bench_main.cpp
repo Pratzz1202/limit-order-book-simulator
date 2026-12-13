@@ -260,7 +260,7 @@ int main(int argc, char* argv[]) try {
             Price pxTicks = op.pxTicks;
             if (op.aggressive) {
                 double bestPx = 0.0;
-                int bestQty = 0;
+                int64_t bestQty = 0;
                 if (op.side == OrderSide::BUY) {
                     if (book.bestAsk(bestPx, bestQty)) pxTicks = toTicks(bestPx);
                 } else {
@@ -318,7 +318,7 @@ int main(int argc, char* argv[]) try {
     std::sort(probe.begin(), probe.end());
 
     double bid = 0, ask = 0;
-    int bq = 0, aq = 0;
+    int64_t bq = 0, aq = 0;
     bool hasTop = book.bestBidAsk(bid, bq, ask, aq);
 
     std::cout << "[bench] backend=" << args.backend << " events=" << args.events

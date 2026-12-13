@@ -8,6 +8,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from check_generated import check_generated
+
 
 def run(engine, generator, work):
     for option, value in [("--active-window", "0"), ("--n", "-1"), ("--base-price", "nan"),
@@ -65,6 +67,8 @@ def run(engine, generator, work):
             if not filecmp.cmp(path, work / "map" / path.name, shallow=False):
                 raise AssertionError(f"{mode}: {path.name} differs from the single-threaded map")
             print(mode, output, count)
+        if mode == "map":
+            print("edits after fills", dict(check_generated(dest)))
 
 
 if __name__ == "__main__":

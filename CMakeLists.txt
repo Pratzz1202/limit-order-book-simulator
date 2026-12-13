@@ -92,6 +92,10 @@ if(ORDERBOOK_BUILD_TESTS)
   add_executable(orderbook_tests tests/test_main.cpp)
   target_link_libraries(orderbook_tests PRIVATE orderbook_core orderbook_flags)
   add_test(NAME orderbook_tests COMMAND orderbook_tests)
+
+  add_executable(auction_tests tests/test_auction.cpp)
+  target_link_libraries(auction_tests PRIVATE orderbook_core orderbook_flags)
+  add_test(NAME auction_reference COMMAND auction_tests)
 endif()
 
 if(ORDERBOOK_BUILD_BENCH)
@@ -100,18 +104,30 @@ if(ORDERBOOK_BUILD_BENCH)
 endif()
 
 if(ORDERBOOK_BUILD_TOOLS)
+  add_executable(auction_study tools/auction_study.cpp)
+  target_link_libraries(auction_study PRIVATE orderbook_core orderbook_flags)
+  if(ORDERBOOK_BUILD_TESTS)
+    add_test(NAME auction_study COMMAND auction_study)
+    set_tests_properties(auction_study PROPERTIES PASS_REGULAR_EXPRESSION "4096,3888,3492,360,36,")
+  endif()
+
   add_executable(orderbook_gen tools/gen_synth_fast.cpp)
   target_link_libraries(orderbook_gen PRIVATE orderbook_flags)
 endif()
 
-if(ORDERBOOK_BUILD_TESTS AND ORDERBOOK_BUILD_TOOLS)
+if(ORDERBOOK_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME lobster_regression
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lobster.py
               $<TARGET_FILE:orderbook_simulator>)
-    add_test(NAME replay_parity
-      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_replay.py
-              $<TARGET_FILE:orderbook_simulator> $<TARGET_FILE:orderbook_gen>)
+    add_test(NAME matching_reference
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_matching.py
+              $<TARGET_FILE:orderbook_simulator>)
+    if(ORDERBOOK_BUILD_TOOLS)
+      add_test(NAME replay_parity
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_replay.py
+                $<TARGET_FILE:orderbook_simulator> $<TARGET_FILE:orderbook_gen>)
+    endif()
   endif()
 endif()

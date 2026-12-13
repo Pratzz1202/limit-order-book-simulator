@@ -204,7 +204,7 @@ void OrderBook::FlatSide::erase(Price px) {
 // Guard the range before converting to int: a wide range at a fine tick scale
 // (say $1-$500 at 4 decimals) silently overflowed the int cast and then indexed
 // past the end of the level vectors.
-static constexpr int64_t kMaxLadderTicks = 64 * 1024 * 1024; // ~2.3 GB/side worst case
+static constexpr int64_t kMaxLadderTicks = 64 * 1024 * 1024;
 
 OrderBook::LadderSide::LadderSide(OrderSide side, Price minPx, Price maxPx)
     : side_(side), minPx_(minPx), maxPx_(maxPx) {
@@ -483,6 +483,7 @@ static void setDisplayedQuantity(Order& o) {
 }
 
 OrderBook::ApplyResult OrderBook::addOrder(Order& o) {
+    if (o.side != OrderSide::BUY && o.side != OrderSide::SELL) return rejected(RejectReason::MALFORMED);
     if (o.quantity <= 0) return rejected(RejectReason::INVALID_QTY);
     if (o.displayQty < 0) return rejected(RejectReason::INVALID_QTY);
     if (o.displayQty > 0 && o.displayQty > o.quantity) return rejected(RejectReason::INVALID_QTY);
@@ -562,7 +563,6 @@ OrderBook::ApplyResult OrderBook::cancelOrder(int orderId, const std::string& ts
         auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(px);
         if (!lvl) return rejected(RejectReason::UNKNOWN_ID);
-        lvl->totalQty -= store_.qty[idx];
         levelRemove(*lvl, idx);
         idIndex_.erase(it);
         if (store_.pegType[idx] != 0) peggedIds_.erase(orderId);
@@ -595,7 +595,8 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
         const int total = store_.qty[idx] + store_.hidden[idx];
         if (newPxTicks == oldPx && newQty <= total && store_.pegType[idx] == 0) {
             const int displayed = std::min(newQty, store_.qty[idx]);
-            lvl->totalQty -= store_.qty[idx] - displayed;
+            lvl->displayed -= store_.qty[idx] - displayed;
+            adjustReserve(idx, (newQty - displayed) - store_.hidden[idx]);
             store_.qty[idx] = displayed;
             store_.hidden[idx] = newQty - displayed;
             updateBestOnChange(sides);
@@ -604,7 +605,6 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
         }
 
         idIndex_.erase(itIdx);
-        lvl->totalQty -= store_.qty[idx];
         levelRemove(*lvl, idx);
         removeExpiryIndex(orderId);
         if (levelEmpty(*lvl)) fromBook.erase(oldPx);
@@ -660,28 +660,48 @@ bool OrderBook::hasOrder(int orderId) const {
     return idIndex_.find(orderId) != idIndex_.end();
 }
 
-bool OrderBook::bestBidAsk(double& bid, int& bidQty, double& ask, int& askQty) const {
-    bool hasBid = bestBidPx_ != std::numeric_limits<Price>::min();
-    bool hasAsk = bestAskPx_ != std::numeric_limits<Price>::max();
-    if (!hasBid || !hasAsk) return false;
+bool OrderBook::bestBidAsk(double& bid, int64_t& bidQty, double& ask, int64_t& askQty) const {
+    if (!bestBidQty_ || !bestAskQty_) return false;
     bid = fromTicks(bestBidPx_);
-    bidQty = static_cast<int>(std::min<int64_t>(bestBidQty_, INT32_MAX));
+    bidQty = bestBidQty_;
     ask = fromTicks(bestAskPx_);
-    askQty = static_cast<int>(std::min<int64_t>(bestAskQty_, INT32_MAX));
+    askQty = bestAskQty_;
+    return true;
+}
+
+bool OrderBook::bestBid(double& bid, int64_t& bidQty) const {
+    if (!bestBidQty_) return false;
+    bid = fromTicks(bestBidPx_);
+    bidQty = bestBidQty_;
+    return true;
+}
+
+bool OrderBook::bestAsk(double& ask, int64_t& askQty) const {
+    if (!bestAskQty_) return false;
+    ask = fromTicks(bestAskPx_);
+    askQty = bestAskQty_;
+    return true;
+}
+
+bool OrderBook::bestBidAsk(double& bid, int& bidQty, double& ask, int& askQty) const {
+    int64_t bq, aq;
+    if (!bestBidAsk(bid, bq, ask, aq)) return false;
+    bidQty = static_cast<int>(std::min<int64_t>(bq, INT32_MAX));
+    askQty = static_cast<int>(std::min<int64_t>(aq, INT32_MAX));
     return true;
 }
 
 bool OrderBook::bestBid(double& bid, int& bidQty) const {
-    if (bestBidPx_ == std::numeric_limits<Price>::min()) return false;
-    bid = fromTicks(bestBidPx_);
-    bidQty = static_cast<int>(std::min<int64_t>(bestBidQty_, INT32_MAX));
+    int64_t qty;
+    if (!bestBid(bid, qty)) return false;
+    bidQty = static_cast<int>(std::min<int64_t>(qty, INT32_MAX));
     return true;
 }
 
 bool OrderBook::bestAsk(double& ask, int& askQty) const {
-    if (bestAskPx_ == std::numeric_limits<Price>::max()) return false;
-    ask = fromTicks(bestAskPx_);
-    askQty = static_cast<int>(std::min<int64_t>(bestAskQty_, INT32_MAX));
+    int64_t qty;
+    if (!bestAsk(ask, qty)) return false;
+    askQty = static_cast<int>(std::min<int64_t>(qty, INT32_MAX));
     return true;
 }
 
@@ -723,7 +743,8 @@ void OrderBook::printBook(std::ostream& os, int depth) const {
         const auto& asks = asksOf(sides);
         asks.forEachLevel([&](Price px, const LevelInfo& lvl) {
             if (printed >= depth) return false;
-            os << "ASK " << formatPrice(px, tickScale_, priceDecimals_) << " x " << lvl.totalQty << "\n";
+            os << "ASK " << formatPrice(px, tickScale_, priceDecimals_) << " x " << lvl.displayed
+               << "\n";
             ++printed;
             return true;
         });
@@ -731,7 +752,8 @@ void OrderBook::printBook(std::ostream& os, int depth) const {
         const auto& bids = bidsOf(sides);
         bids.forEachLevel([&](Price px, const LevelInfo& lvl) {
             if (printed >= depth) return false;
-            os << "BID " << formatPrice(px, tickScale_, priceDecimals_) << " x " << lvl.totalQty << "\n";
+            os << "BID " << formatPrice(px, tickScale_, priceDecimals_) << " x " << lvl.displayed
+               << "\n";
             ++printed;
             return true;
         });
@@ -765,53 +787,61 @@ std::vector<int> OrderBook::expireOrders(int64_t nowSeconds, const std::string& 
     return expired;
 }
 
+std::optional<OrderBook::AuctionMatch> OrderBook::indicativeAuction() const {
+    if (bestBidPx_ < bestAskPx_) return std::nullopt;
+
+    // Sweep upward. At p, asks at p have joined and bids at p have not yet left.
+    // The bid side is stored high-to-low, so its back is the next candidate.
+    std::vector<BookLevel> bids;
+    int64_t demand = 0, supply = 0;
+    AuctionMatch best{};
+    auto evaluate = [&](Price px) {
+        const int64_t volume = std::min(demand, supply);
+        const int64_t imbalance = demand - supply;
+        // Candidates arrive in strictly increasing order. The higher price wins a tie.
+        if (volume > best.matchedQty ||
+            (volume == best.matchedQty && std::abs(imbalance) <= std::abs(best.imbalanceQty)))
+            best = {px, volume, imbalance};
+    };
+
+    withSides([&](const auto& sides) {
+        bidsOf(sides).forEachLevel([&](Price price, const LevelInfo& level) {
+            if (price < bestAskPx_) return false;
+            const int64_t quantity = level.displayed + reserveAt(OrderSide::BUY, price);
+            bids.push_back({price, quantity});
+            demand += quantity;
+            return true;
+        });
+        auto visitBidsBelow = [&](Price upper) {
+            while (!bids.empty() && bids.back().priceTicks < upper) {
+                evaluate(bids.back().priceTicks);
+                demand -= bids.back().qty;
+                bids.pop_back();
+            }
+        };
+        asksOf(sides).forEachLevel([&](Price price, const LevelInfo& level) {
+            if (price > bestBidPx_) return false;
+            visitBidsBelow(price);
+            supply += level.displayed + reserveAt(OrderSide::SELL, price);
+            evaluate(price);
+            if (!bids.empty() && bids.back().priceTicks == price) {
+                demand -= bids.back().qty;
+                bids.pop_back();
+            }
+            return true;
+        });
+        visitBidsBelow(std::numeric_limits<Price>::max());
+    });
+    return best;
+}
+
 int64_t OrderBook::runAuction(const std::string& timestamp) {
+    const auto indication = indicativeAuction();
+    if (!indication) return 0;
+    const Price bestPx = indication->priceTicks;
     return withSides([&](auto& sides) -> int64_t {
         auto& bids = bidsOf(sides);
         auto& asks = asksOf(sides);
-        if (bids.empty() || asks.empty()) return 0;
-
-        std::vector<Price> prices;
-        prices.reserve(bids.levelCount() + asks.levelCount());
-        bids.forEachLevel([&](Price px, const LevelInfo&) {
-            prices.push_back(px);
-            return true;
-        });
-        asks.forEachLevel([&](Price px, const LevelInfo&) {
-            prices.push_back(px);
-            return true;
-        });
-        if (prices.empty()) return 0;
-        std::sort(prices.begin(), prices.end());
-        prices.erase(std::unique(prices.begin(), prices.end()), prices.end());
-
-        int64_t bestExec = -1;
-        int64_t bestImb = std::numeric_limits<int64_t>::max();
-        Price bestPx = prices.front();
-        for (Price p : prices) {
-            int64_t demand = 0;
-            int64_t supply = 0;
-            bids.forEachLevel([&](Price px, const LevelInfo& lvl) {
-                if (px < p) return false;
-                demand += executableQty(lvl);
-                return true;
-            });
-            asks.forEachLevel([&](Price px, const LevelInfo& lvl) {
-                if (px > p) return false;
-                supply += executableQty(lvl);
-                return true;
-            });
-            int64_t exec = std::min(demand, supply);
-            int64_t imb = std::abs(demand - supply);
-            if (exec > bestExec || (exec == bestExec && imb < bestImb) ||
-                (exec == bestExec && imb == bestImb && p > bestPx)) {
-                bestExec = exec;
-                bestImb = imb;
-                bestPx = p;
-            }
-        }
-        if (bestExec <= 0) return 0;
-
         int64_t executedQty = 0;
         while (!bids.empty() && !asks.empty()) {
             Price bidPx = bids.bestPrice();
@@ -831,8 +861,8 @@ int64_t OrderBook::runAuction(const std::string& timestamp) {
 
             store_.qty[bidIdx] -= traded;
             store_.qty[askIdx] -= traded;
-            bidLvl->totalQty -= traded;
-            askLvl->totalQty -= traded;
+            bidLvl->displayed -= traded;
+            askLvl->displayed -= traded;
             ++stats_.fills;
 
             if (store_.qty[bidIdx] == 0) {
@@ -873,15 +903,10 @@ int64_t OrderBook::runAuction(const std::string& timestamp) {
         updateBestOnChange(sides);
         repricePeggedOrders(sides);
         emitQuote(timestamp);
+        if (executedQty != indication->matchedQty)
+            throw std::logic_error("auction volume differs from indication");
         return executedQty;
     });
-}
-
-int64_t OrderBook::executableQty(const LevelInfo& level) const {
-    int64_t quantity = level.totalQty;
-    for (OrderIdx i = level.head; i != kNoOrder; i = store_.next[i])
-        quantity += store_.hidden[i];
-    return quantity;
 }
 
 bool OrderBook::wouldSelfTrade(const Order& incoming) const {
@@ -922,126 +947,74 @@ bool OrderBook::checkInvariants(std::string* err) const {
         if (err) *err = "crossed book outside an auction";
         return false;
     }
-    size_t countedOrders = 0;
-
-    // Backend-internal structure first: the ladder's occupancy bitmap, its
-    // summary layer, its active count and its cached best index must all agree,
-    // and the flat side's vector must stay sorted. If those drift, every check
-    // below still passes while lookups quietly return the wrong level.
-    bool sidesOk = withSides(
-        [&](const auto& sides) { return asksOf(sides).validate(err) && bidsOf(sides).validate(err); });
-    if (!sidesOk) return false;
-
-    bool ok = withSides([&](const auto& sides) {
-        const auto& asks = asksOf(sides);
-        const auto& bids = bidsOf(sides);
-        bool okLocal = true;
-        asks.forEachLevel([&](Price, const LevelInfo& lvl) {
-            int64_t sum = 0;
-            OrderIdx prev = kNoOrder;
-            size_t count = 0;
-            for (OrderIdx cur = lvl.head; cur != kNoOrder; cur = store_.next[cur]) {
-                if (store_.prev[cur] != prev) {
-                    if (err) *err = "Ask level prev link mismatch";
-                    okLocal = false;
-                    return false;
-                }
-                if (store_.qty[cur] <= 0) {
-                    if (err) *err = "order has no displayed quantity";
-                    return false;
-                }
-                sum += store_.qty[cur];
-                prev = cur;
-                ++count;
-            }
-            if (prev != lvl.tail) {
-                if (err) *err = "Ask level tail mismatch";
-                okLocal = false;
-                return false;
-            }
-            if (sum != lvl.totalQty) {
-                if (err) *err = "Ask level totalQty mismatch";
-                okLocal = false;
-                return false;
-            }
-            countedOrders += count;
-            return true;
-        });
-        if (!okLocal) return false;
-        bids.forEachLevel([&](Price, const LevelInfo& lvl) {
-            int64_t sum = 0;
-            OrderIdx prev = kNoOrder;
-            size_t count = 0;
-            for (OrderIdx cur = lvl.head; cur != kNoOrder; cur = store_.next[cur]) {
-                if (store_.prev[cur] != prev) {
-                    if (err) *err = "Bid level prev link mismatch";
-                    okLocal = false;
-                    return false;
-                }
-                if (store_.qty[cur] <= 0) {
-                    if (err) *err = "order has no displayed quantity";
-                    return false;
-                }
-                sum += store_.qty[cur];
-                prev = cur;
-                ++count;
-            }
-            if (prev != lvl.tail) {
-                if (err) *err = "Bid level tail mismatch";
-                okLocal = false;
-                return false;
-            }
-            if (sum != lvl.totalQty) {
-                if (err) *err = "Bid level totalQty mismatch";
-                okLocal = false;
-                return false;
-            }
-            countedOrders += count;
-            return true;
-        });
-        return okLocal;
-    });
-    if (!ok) return false;
-
-    if (countedOrders != idIndex_.size()) {
-        if (err) *err = "idIndex size mismatch";
+    auto fail = [&](const char* reason) {
+        if (err) *err = reason;
         return false;
-    }
+    };
+    size_t counted = 0, pegs = 0, expiring = 0, reserves = 0;
+    auto validate = [&](const auto& book, OrderSide side, Price bestPrice, int64_t bestQty) {
+        if (!book.validate(err)) return false;
+        const auto* best = book.bestLevel();
+        if (bestPrice != book.bestPrice() || bestQty != (best ? best->displayed : 0))
+            return fail("incorrect cached top of book");
 
-    bool okIndex = withSides([&](const auto& sides) {
-        const auto& asks = asksOf(sides);
-        const auto& bids = bidsOf(sides);
-        for (const auto& [id, tup] : idIndex_) {
-            auto [side, px, idx] = tup;
-            const auto& book = (side == OrderSide::BUY) ? bids : asks;
-            const auto* lvl = book.find(px);
-            if (!lvl) {
-                if (err) *err = "idIndex points to missing price level";
-                return false;
+        // Check the reverse index during the walk. Looking up each node by scanning
+        // its queue again would make this quadratic at a heavily populated price.
+        bool valid = true;
+        book.forEachLevel([&](Price price, const LevelInfo& level) {
+            auto bad = [&](const char* reason) {
+                valid = false;
+                return fail(reason);
+            };
+            if (level.head == kNoOrder) return bad("empty active level");
+            int64_t shown = 0, hidden = 0;
+            OrderIdx prev = kNoOrder;
+            for (OrderIdx i = level.head; i != kNoOrder; i = store_.next[i]) {
+                ++counted;
+                if (!store_.valid(i) || counted > idIndex_.size()) return bad("invalid queue link");
+                if (store_.prev[i] != prev) return bad("broken FIFO links");
+                const int id = store_.id[i];
+                auto loc = idIndex_.find(id);
+                if (loc == idIndex_.end() || loc->second != std::tuple(side, price, i) ||
+                    store_.price[i] != price || static_cast<OrderSide>(store_.side[i]) != side)
+                    return bad("incorrect order location");
+                if (store_.qty[i] <= 0 || store_.hidden[i] < 0 ||
+                    (store_.hidden[i] > 0 && store_.peak[i] == 0) ||
+                    (store_.peak[i] > 0 && store_.qty[i] > store_.peak[i]))
+                    return bad("invalid displayed or reserve quantity");
+                shown += store_.qty[i];
+                hidden += store_.hidden[i];
+                if (store_.pegType[i]) {
+                    ++pegs;
+                    if (!peggedIds_.contains(id)) return bad("missing peg index");
+                }
+                if (store_.expiry[i] >= 0) {
+                    ++expiring;
+                    auto it = expiryIndex_.find(id);
+                    if (it == expiryIndex_.end() || it->second == expiryQueue_.end() ||
+                        it->second->first != store_.expiry[i] || it->second->second != id)
+                        return bad("incorrect expiry index");
+                }
+                prev = i;
             }
-            if (!store_.valid(idx) || store_.id[idx] != id) {
-                if (err) *err = "idIndex node mismatch";
-                return false;
-            }
-            if (!levelContains(*lvl, idx)) {
-                if (err) *err = "idIndex node not in level";
-                return false;
-            }
-        }
-        return true;
-    });
-    if (!okIndex) return false;
-
-    for (const auto& [id, it] : expiryIndex_) {
-        if (idIndex_.find(id) == idIndex_.end()) {
-            if (err) *err = "expiryIndex points to missing order";
-            return false;
-        }
-        if (it == expiryQueue_.end() || it->second != id) {
-            if (err) *err = "expiryQueue iterator mismatch";
-            return false;
-        }
-    }
+            if (level.tail != prev) return bad("invalid queue tail");
+            if (hidden) ++reserves;
+            if (shown != level.displayed || hidden != reserveAt(side, price))
+                return bad("incorrect level quantity");
+            return true;
+        });
+        return valid;
+    };
+    if (!withSides([&](const auto& sides) {
+            return validate(bidsOf(sides), OrderSide::BUY, bestBidPx_, bestBidQty_) &&
+                   validate(asksOf(sides), OrderSide::SELL, bestAskPx_, bestAskQty_);
+        }))
+        return false;
+    if (reserves != reserves_[0].size() + reserves_[1].size()) return fail("stale reserve entry");
+    if (counted != idIndex_.size()) return fail("order index size mismatch");
+    if (pegs != peggedIds_.size()) return fail("peg index size mismatch");
+    if (expiring != expiryQueue_.size() || expiring != expiryIndex_.size())
+        return fail("expiry index size mismatch");
     return true;
 }
 
@@ -1059,7 +1032,6 @@ template <typename Pair> void OrderBook::restOrder(Pair& sides, OrderIdx idx) {
         (static_cast<OrderSide>(store_.side[idx]) == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
     auto& lvl = book.getOrCreate(store_.price[idx]);
     levelPushBack(lvl, idx);
-    lvl.totalQty += store_.qty[idx];
     idIndex_[store_.id[idx]] = {static_cast<OrderSide>(store_.side[idx]), store_.price[idx], idx};
     if (store_.expiry[idx] >= 0) addExpiryIndex(store_.id[idx], store_.expiry[idx]);
     if (store_.pegType[idx] != 0) peggedIds_.insert(store_.id[idx]);
@@ -1076,7 +1048,7 @@ template <typename Pair> void OrderBook::updateBestOnChange(Pair& sides) {
     } else {
         auto* lvl = bids.bestLevel();
         bestBidPx_ = bids.bestPrice();
-        bestBidQty_ = lvl ? lvl->totalQty : 0;
+        bestBidQty_ = lvl ? lvl->displayed : 0;
     }
     if (asks.empty()) {
         bestAskPx_ = std::numeric_limits<Price>::max();
@@ -1084,7 +1056,7 @@ template <typename Pair> void OrderBook::updateBestOnChange(Pair& sides) {
     } else {
         auto* lvl = asks.bestLevel();
         bestAskPx_ = asks.bestPrice();
-        bestAskQty_ = lvl ? lvl->totalQty : 0;
+        bestAskQty_ = lvl ? lvl->displayed : 0;
     }
 }
 
@@ -1126,16 +1098,19 @@ std::optional<Price> OrderBook::computePegPrice(OrderSide side, PegType peg, int
 }
 
 // Replenish an iceberg's visible peak from its hidden reserve. The refreshed
-// slice goes to the back of the level: it loses time priority, as it would on a
-// real venue.
+// slice rejoins at the tail under this simulator's FIFO rule.
 void OrderBook::refreshIceberg(LevelInfo& lvl, OrderIdx idx) {
     int refill = std::min(store_.peak[idx], store_.hidden[idx]);
     if (refill <= 0) return;
+    // Moving to the tail at the same price transfers only the next peak.
+    adjustReserve(idx, -refill);
     store_.hidden[idx] -= refill;
-    levelRemove(lvl, idx);
     store_.qty[idx] = refill;
-    levelPushBack(lvl, idx);
-    lvl.totalQty += refill;
+    lvl.displayed += refill;
+    if (idx != lvl.tail) {
+        unlinkOrder(lvl, idx);
+        linkAtTail(lvl, idx);
+    }
 }
 
 template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
@@ -1163,13 +1138,11 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(oldPx);
         if (!lvl) continue;
-        lvl->totalQty -= store_.qty[idx];
         levelRemove(*lvl, idx);
         if (levelEmpty(*lvl)) book.erase(oldPx);
         store_.price[idx] = newPx;
         auto& newLvl = book.getOrCreate(newPx);
         levelPushBack(newLvl, idx);
-        newLvl.totalQty += store_.qty[idx];
         idIndex_[id] = {side, newPx, idx};
         updateBestOnChange(sides);
     }
@@ -1179,7 +1152,35 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     pegging_ = false;
 }
 
+int64_t OrderBook::reserveAt(OrderSide side, Price price) const {
+    const auto& levels = reserves_[static_cast<size_t>(side)];
+    if (levels.empty()) return 0;
+    auto it = levels.find(price);
+    return it == levels.end() ? 0 : it->second;
+}
+
+void OrderBook::adjustReserve(OrderIdx idx, int delta) {
+    if (delta == 0) return;
+    auto& levels = reserves_[store_.side[idx]];
+    const Price price = store_.price[idx];
+    if (delta > 0) {
+        levels[price] += delta;
+        return;
+    }
+    auto it = levels.find(price);
+    if (it == levels.end() || it->second < -static_cast<int64_t>(delta))
+        throw std::logic_error("missing iceberg reserve");
+    it->second += delta;
+    if (it->second == 0) levels.erase(it);
+}
+
 void OrderBook::levelPushBack(LevelInfo& lvl, OrderIdx idx) {
+    lvl.displayed += store_.qty[idx];
+    adjustReserve(idx, store_.hidden[idx]);
+    linkAtTail(lvl, idx);
+}
+
+void OrderBook::linkAtTail(LevelInfo& lvl, OrderIdx idx) {
     store_.prev[idx] = lvl.tail;
     store_.next[idx] = kNoOrder;
     if (lvl.tail != kNoOrder) {
@@ -1191,6 +1192,12 @@ void OrderBook::levelPushBack(LevelInfo& lvl, OrderIdx idx) {
 }
 
 void OrderBook::levelRemove(LevelInfo& lvl, OrderIdx idx) {
+    lvl.displayed -= store_.qty[idx];
+    adjustReserve(idx, -store_.hidden[idx]);
+    unlinkOrder(lvl, idx);
+}
+
+void OrderBook::unlinkOrder(LevelInfo& lvl, OrderIdx idx) {
     OrderIdx prev = store_.prev[idx];
     OrderIdx next = store_.next[idx];
     if (prev != kNoOrder)
@@ -1209,13 +1216,6 @@ bool OrderBook::levelEmpty(const LevelInfo& lvl) const {
     return lvl.head == kNoOrder;
 }
 
-bool OrderBook::levelContains(const LevelInfo& lvl, OrderIdx idx) const {
-    for (OrderIdx cur = lvl.head; cur != kNoOrder; cur = store_.next[cur]) {
-        if (cur == idx) return true;
-    }
-    return false;
-}
-
 // Gathers top of book (and depth, if the sink wants it) and hands it to the
 // sink. Change detection, formatting, sequence numbers and symbols are the
 // sink's business -- all of that used to live here.
@@ -1229,11 +1229,11 @@ void OrderBook::emitQuote(const std::string& ts) {
     ev.hasAsk = bestAskPx_ != std::numeric_limits<Price>::max();
     if (ev.hasBid) {
         ev.bidPriceTicks = bestBidPx_;
-        ev.bidQty = static_cast<int>(std::min<int64_t>(bestBidQty_, INT32_MAX));
+        ev.bidQty = bestBidQty_;
     }
     if (ev.hasAsk) {
         ev.askPriceTicks = bestAskPx_;
-        ev.askQty = static_cast<int>(std::min<int64_t>(bestAskQty_, INT32_MAX));
+        ev.askQty = bestAskQty_;
     }
 
     if (want > 1) {
@@ -1243,12 +1243,12 @@ void OrderBook::emitQuote(const std::string& ts) {
         withSides([&](const auto& sides) {
             bidsOf(sides).forEachLevel([&](Price px, const LevelInfo& lvl) {
                 if (bidCount >= want) return false;
-                depthBids_[bidCount++] = BookLevel{px, lvl.totalQty};
+                depthBids_[bidCount++] = BookLevel{px, lvl.displayed};
                 return true;
             });
             asksOf(sides).forEachLevel([&](Price px, const LevelInfo& lvl) {
                 if (askCount >= want) return false;
-                depthAsks_[askCount++] = BookLevel{px, lvl.totalQty};
+                depthAsks_[askCount++] = BookLevel{px, lvl.displayed};
                 return true;
             });
             return 0;
@@ -1276,9 +1276,7 @@ void OrderBook::logTrade(const std::string& ts, Price pxTicks, int qty, int buyI
 // Trades are appended to `fills`; `incoming.quantity` is decremented in place.
 template <OrderSide SIDE, typename Pair>
 void OrderBook::match(Pair& sides, Order& incoming, FillAccum& fills) {
-    // FOK pre-check. canFullyFill only reads level totals -- it never mutates
-    // the book -- so a FOK that cannot fill in full emits zero trades rather
-    // than filling and rolling back.
+    // A failed FOK must not mutate the queue, even when it could trade several peaks.
     if (incoming.tif == TimeInForce::FOK) {
         std::optional<Price> limit = (incoming.type == OrderType::LIMIT)
                                          ? std::optional<Price>(incoming.priceTicks)
@@ -1315,7 +1313,7 @@ void OrderBook::match(Pair& sides, Order& incoming, FillAccum& fills) {
 
             incoming.quantity -= traded;
             store_.qty[maker] -= traded;
-            lvl->totalQty -= traded;
+            lvl->displayed -= traded;
             fills.qty += traded;
             fills.notionalTicks += static_cast<__int128_t>(px) * traded;
             ++stats_.fills;
@@ -1348,14 +1346,14 @@ bool OrderBook::canFullyFill(Pair& sides, OrderSide side, std::optional<Price> l
         const auto& asks = asksOf(sides);
         asks.forEachLevel([&](Price px, const LevelInfo& lvl) {
             if (limitPx && px > *limitPx) return false;
-            need -= executableQty(lvl);
+            need -= lvl.displayed + reserveAt(OrderSide::SELL, px);
             return need > 0;
         });
     } else {
         const auto& bids = bidsOf(sides);
         bids.forEachLevel([&](Price px, const LevelInfo& lvl) {
             if (limitPx && px < *limitPx) return false;
-            need -= executableQty(lvl);
+            need -= lvl.displayed + reserveAt(OrderSide::BUY, px);
             return need > 0;
         });
     }

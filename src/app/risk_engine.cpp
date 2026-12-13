@@ -17,12 +17,12 @@ std::optional<double> RiskEngine::referencePrice(const OrderBook& book, const Or
     }
     if (o.side == OrderSide::BUY) {
         double ask = 0;
-        int aq = 0;
+        int64_t aq = 0;
         if (!book.bestAsk(ask, aq)) return std::nullopt;
         return ask;
     }
     double bid = 0;
-    int bq = 0;
+    int64_t bq = 0;
     if (!book.bestBid(bid, bq)) return std::nullopt;
     return bid;
 }

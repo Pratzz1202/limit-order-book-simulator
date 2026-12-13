@@ -3,6 +3,7 @@
 
 #include "domain/book_events.h"
 #include "domain/order.h"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -50,7 +51,12 @@ public:
     std::optional<OrderSide> sideOf(int orderId) const;
     std::optional<Price> computePegPrice(OrderSide side, PegType peg, int offsetTicks) const;
 
-    // Queries (convert internal ticks to doubles)
+    // A level can contain more units than fit in one order.
+    bool bestBidAsk(double& bid, int64_t& bidQty, double& ask, int64_t& askQty) const;
+    bool bestBid(double& bid, int64_t& bidQty) const;
+    bool bestAsk(double& ask, int64_t& askQty) const;
+
+    // Compatibility overloads for int callers. Quantities saturate at INT32_MAX.
     bool bestBidAsk(double& bid, int& bidQty, double& ask, int& askQty) const;
     bool bestBid(double& bid, int& bidQty) const;
     bool bestAsk(double& ask, int& askQty) const;
@@ -80,6 +86,13 @@ public:
     std::vector<int> expireOrders(int64_t nowSeconds, const std::string& timestamp = "");
     bool wouldSelfTrade(const Order& incoming) const;
     bool checkInvariants(std::string* err = nullptr) const;
+    struct AuctionMatch {
+        Price priceTicks;
+        int64_t matchedQty;
+        int64_t imbalanceQty; // eligible buys minus eligible sells, including reserve
+    };
+    // Preview the close without changing any orders. No value if nothing crosses.
+    std::optional<AuctionMatch> indicativeAuction() const;
     int64_t runAuction(const std::string& timestamp = "");
 
     struct BookStats {
@@ -97,7 +110,7 @@ private:
     struct LevelInfo {
         OrderIdx head{kNoOrder};
         OrderIdx tail{kNoOrder};
-        int64_t totalQty{0};
+        int64_t displayed{0};
     };
 
     struct OrderStore {
@@ -311,6 +324,12 @@ private:
     // id -> (side, price, index)
     std::unordered_map<int, std::tuple<OrderSide, Price, OrderIdx>> idIndex_;
 
+    // Only levels with hidden quantity require a reserve entry. A dense ladder
+    // should not pay another eight bytes per tick per side for iceberg support.
+    std::array<std::unordered_map<Price, int64_t>, 2> reserves_;
+    int64_t reserveAt(OrderSide side, Price price) const;
+    void adjustReserve(OrderIdx idx, int delta);
+
     // Expiry tracking (seconds -> order id)
     std::multimap<int64_t, int> expiryQueue_;
     std::unordered_map<int, std::multimap<int64_t, int>::iterator> expiryIndex_;
@@ -353,7 +372,6 @@ private:
     // Matching (single templated engine)
     template <OrderSide SIDE, typename Pair> void match(Pair& sides, Order& incoming, FillAccum& fills);
     template <typename Pair> void repricePeggedOrders(Pair& sides);
-    int64_t executableQty(const LevelInfo& level) const;
     void refreshIceberg(LevelInfo& lvl, OrderIdx idx);
 
     template <typename Pair>
@@ -363,10 +381,11 @@ private:
     template <typename Pair> void restOrder(Pair& sides, const Order& o);
     template <typename Pair> void restOrder(Pair& sides, OrderIdx idx);
     template <typename Pair> void updateBestOnChange(Pair& sides);
+    void linkAtTail(LevelInfo& lvl, OrderIdx idx);
+    void unlinkOrder(LevelInfo& lvl, OrderIdx idx);
     void levelPushBack(LevelInfo& lvl, OrderIdx idx);
     void levelRemove(LevelInfo& lvl, OrderIdx idx);
     bool levelEmpty(const LevelInfo& lvl) const;
-    bool levelContains(const LevelInfo& lvl, OrderIdx idx) const;
     void emitQuote(const std::string& ts);
     void logTrade(const std::string& ts, Price pxTicks, int qty, int buyId, int sellId,
                   uint32_t buyOwnerId, uint32_t sellOwnerId);

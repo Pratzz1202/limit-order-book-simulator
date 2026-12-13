@@ -358,7 +358,7 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         if (idx < workers.size()) {
             if (auto* book = workers[idx]->engine->findBook(cfg.defaultSymbol)) {
                 double bid, ask;
-                int bq, aq;
+                int64_t bq, aq;
                 if (book->bestBidAsk(bid, bq, ask, aq)) {
                     std::cout << "Final BestBid " << bid << " (" << bq << "), BestAsk " << ask << " ("
                               << aq << ")\n";

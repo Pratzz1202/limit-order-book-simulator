@@ -1,0 +1,144 @@
+"""Single-symbol FIFO model independent of the three C++ price-level backends."""
+
+from collections import Counter
+import csv
+from decimal import Decimal
+from itertools import zip_longest
+from pathlib import Path
+from random import Random
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def money(ticks):
+    return f"{ticks // 100}.{ticks % 100:02d}"
+
+
+def match(book, seq, oid, side, price, qty, tif, fills):
+    # Dict order gives arrival order. The stable price sort preserves ties.
+    eligible = sorted(
+        ((k, p, q) for k, (s, p, q) in book.items()
+         if s == -side and (price is None or side * (price - p) >= 0)),
+        key=lambda row: side * row[1],
+    )
+    if tif == "FOK" and sum(q for _, _, q in eligible) < qty:
+        return
+    for maker, p, q in eligible:
+        take = min(qty, q)
+        buyer, seller = (oid, maker) if side == 1 else (maker, oid)
+        fills.append((seq, p, take, buyer, seller))
+        qty -= take
+        if q == take:
+            del book[maker]
+        else:
+            book[maker] = (-side, p, q - take)
+        if not qty:
+            break
+    if qty and tif == "GTC":
+        book[oid] = (side, price, qty)
+
+
+def snapshot(book, seq):
+    levels = [seq]
+    for side in (1, -1):
+        totals = Counter()
+        for s, p, q in book.values():
+            if s == side:
+                totals[p] += q
+        prices = sorted(totals, reverse=side == 1)
+        for price in (prices + [0] * 3)[:3]:
+            levels.extend((price, totals[price]))
+    return tuple(levels)
+
+
+def generate(seed, size):
+    rng = Random(seed)
+    book = {}
+    fills, quotes, commands = [], [], []
+    for seq in range(1, size + 1):
+        event = rng.random()
+        oid = seq
+        side = rng.choice([1, -1])
+        price = 10000 + rng.randrange(-9, 10)
+        qty = rng.randint(1, 18)
+        if book and event < 0.33:
+            oid = rng.choice(list(book))
+            side, old, remaining = book[oid]
+            if event < 0.13:
+                command = f"CANCEL id={oid}"
+                del book[oid]
+            else:
+                if rng.randrange(2):
+                    price = old
+                command = f"MODIFY id={oid} price={money(price)} qty={qty}"
+                if price == old and qty <= remaining:
+                    book[oid] = (side, price, qty)
+                else:
+                    del book[oid]
+                    match(book, seq, oid, side, price, qty, "GTC", fills)
+        else:
+            direction = "BUY" if side > 0 else "SELL"
+            if event > 0.92:
+                price, tif = None, "IOC"
+                command = f"MARKET {direction} {qty} id={oid}"
+            else:
+                tif = rng.choice(["GTC"] * 7 + ["IOC", "FOK"])
+                command = f"LIMIT {direction} {money(price)} {qty} id={oid} tif={tif}"
+            match(book, seq, oid, side, price, qty, tif, fills)
+        commands.append("09:30:00 " + command)
+        quotes.append(snapshot(book, seq))
+    return commands, fills, quotes
+
+
+def ticks(value):
+    n = Decimal(value or "0") * 100
+    if n != int(n):
+        raise ValueError("off-grid price")
+    return int(n)
+
+
+def depth(row):
+    out = [int(row["seq"])]
+    for side in ("bid", "ask"):
+        for i in range(1, 4):
+            key = side if i == 1 else f"{side}{i}"
+            price = row["best_" + side if i == 1 else key]
+            out.extend((ticks(price), int(row[key + "_qty"])))
+    return tuple(out)
+
+
+def trade(row):
+    return (int(row["seq"]), ticks(row["price"]), int(row["qty"]),
+            int(row["buy_id"]), int(row["sell_id"]))
+
+
+def run(engine, seed, work):
+    commands, fills, quotes = generate(seed, 10000)
+    path = work / "orders.txt"
+    path.write_text("\n".join(commands) + "\n")
+    for backend in ("map", "flat", "ladder"):
+        cwd = work / backend
+        (cwd / "data").mkdir(parents=True)
+        cmd = [engine, path, "--backend", backend, "--quotes-all", "--quotes-depth", "3",
+               "--check-invariants-every", "1"]
+        if backend == "ladder":
+            cmd.append("--ladder-auto")
+        subprocess.run(cmd, cwd=cwd, stdout=subprocess.DEVNULL, check=True, timeout=60)
+        for name, expected, convert in (("trades", fills, trade), ("quotes", quotes, depth)):
+            with (cwd / "data" / (name + ".csv")).open(newline="") as file:
+                rows = map(convert, csv.DictReader(file))
+                for n, (want, got) in enumerate(zip_longest(expected, rows), 1):
+                    if want != got:
+                        raise AssertionError(f"seed {seed} {backend} {name} row {n}: {want} vs {got}")
+        with (cwd / "data/events.csv").open(newline="") as file:
+            for row in csv.DictReader(file):
+                if row["status"] == "REJECT":
+                    raise AssertionError(f"unexpected rejection on seed {seed}, {backend}: {row}")
+    print(f"seed={seed} events={len(commands)} trades={len(fills)} quotes={len(quotes)}")
+
+
+if __name__ == "__main__":
+    for seed in (7, 42, 1202, 9913, 86753):
+        with TemporaryDirectory() as tmp:
+            run(Path(sys.argv[1]).resolve(), seed, Path(tmp))

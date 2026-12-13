@@ -325,7 +325,7 @@ int run(int argc, char* argv[]) {
 
     if (auto* book = engine.findBook(cfg.defaultSymbol)) {
         double bid, ask;
-        int bq, aq;
+        int64_t bq, aq;
         if (book->bestBidAsk(bid, bq, ask, aq)) {
             std::cout << "Final BestBid " << bid << " (" << bq << "), BestAsk " << ask << " (" << aq
                       << ")\n";
