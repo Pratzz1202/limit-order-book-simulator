@@ -63,24 +63,17 @@ A [mixed-workload control](../results/scaling.md) measures the cost to other
 paths. These measurements use one host. No hardware-counter explanation
 or platform-independent ranking is inferred.
 
-## The next experiment needs data
+## What the historical samples show
 
-1. **Validate a historical book.** Start with an ordered message stream
-   from an empty book and independent reference depth. Stop at the first
-   mismatched price or size. Record coverage by message type. The included
-   LOBSTER fixture is synthetic. The 500,000-message replay is synthetic too.
-2. **Test the traffic generator.** [Huang, Lehalle and Rosenbaum, section 2.3](https://arxiv.org/pdf/1312.0563)
-   model order arrivals, cancellations and executions conditional on queue
-   size. Estimate these rates from event counts divided by time spent in
-   each state. Freeze the rates, then compare spread, depth and waiting
-   times on future sessions with the current fixed-probability generator.
-   [Vyetrenko et al.](https://arxiv.org/abs/1912.04941) give further checks
-   for market simulations. The current replay clock rounds to seconds,
-   so retain source timestamps before analyzing short intervals.
-3. **Check an economic observable.** Following
-   [Cont, Kukanov and Stoikov](https://arxiv.org/abs/1011.6402), measure
-   the relationship between changes at the best quotes and midpoint
-   changes across depth bands. This flow measure differs from the auction's
-   point-in-time excess demand. For a study where other participants react
-   to a new order, [ABIDES](https://arxiv.org/abs/1904.12066) provides
-   an example of explicit message timing and agent interaction.
+The [ten-level replay](historical.md) separates comparisons from levels
+that entered the observable window. On both stocks, order flow captured
+part of the same ten-second price move. Using the previous interval's
+flow failed to improve on predicting no change.
+
+Queue size improved the score for visible execution rates on both
+stocks. Test on separate dates before changing the synthetic generator.
+Compare spreads, depth and waiting times on held-out days using the
+diagnostics in [Vyetrenko et al.](https://arxiv.org/abs/1912.04941).
+A study where other participants react to a new order would also need
+explicit message timing and interaction, as in
+[ABIDES](https://arxiv.org/abs/1904.12066).

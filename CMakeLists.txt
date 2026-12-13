@@ -104,6 +104,9 @@ if(ORDERBOOK_BUILD_BENCH)
 endif()
 
 if(ORDERBOOK_BUILD_TOOLS)
+  add_executable(lobster_depth tools/lobster_depth.cpp)
+  target_link_libraries(lobster_depth PRIVATE orderbook_core orderbook_flags)
+
   add_executable(auction_study tools/auction_study.cpp)
   target_link_libraries(auction_study PRIVATE orderbook_core orderbook_flags)
   if(ORDERBOOK_BUILD_TESTS)
@@ -125,6 +128,11 @@ if(ORDERBOOK_BUILD_TESTS)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_matching.py
               $<TARGET_FILE:orderbook_simulator>)
     if(ORDERBOOK_BUILD_TOOLS)
+      add_test(NAME historical_depth
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_depth.py
+                $<TARGET_FILE:lobster_depth>)
+      add_test(NAME historical_flow
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flow.py)
       add_test(NAME replay_parity
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_replay.py
                 $<TARGET_FILE:orderbook_simulator> $<TARGET_FILE:orderbook_gen>)

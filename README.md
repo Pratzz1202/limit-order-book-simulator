@@ -4,7 +4,7 @@
 
 A C++20 matching engine for continuous trading and call auctions. Replay
 orders through three price-level data structures, check each fill against
-an independent model and test how the auction tie-break changes prices.
+an independent model and compare displayed depth with historical quotes.
 
 ## Who gets filled first?
 
@@ -35,6 +35,14 @@ seq,symbol,timestamp,price,qty,buy_id,sell_id
 
 In `data/events.csv`, order 4 has an acknowledgement followed by a
 cancellation with reason `NO_LIQUIDITY`. It produces no trade.
+
+## Can the engine reproduce historical quotes?
+
+Each backend matched 10,817,087 price-and-size pairs in the AAPL and GOOG
+samples from June 21, 2012. This count excludes each opening snapshot and
+149,013 newly visible levels. In the [historical study](docs/historical.md),
+using order flow to forecast the next ten-second midpoint move did no
+better than predicting zero on either stock.
 
 ## When do auction rules change the price?
 

@@ -1,0 +1,110 @@
+{
+  "sha256": [
+    "6767177b0fd926ef9674185af9356828c30e2d4fb45b3cfed637d1c64e8eba19",
+    "9ebe00b4f1aee57aa73dcb979e1074d16554296ca32b87440ce756c60974bb53"
+  ],
+  "replay": {
+    "rows": 147916,
+    "transitions": 147915,
+    "checked_levels": 2913849,
+    "imported_tails": 44451,
+    "equal_times": 8537,
+    "type1": 71258,
+    "type2": 19,
+    "type3": 64961,
+    "type4": 7765,
+    "type5": 3913
+  },
+  "train_side_ns": [
+    15601360949419,
+    7617972244226,
+    1960666806355
+  ],
+  "test_side_ns": [
+    10575512578003,
+    8219722232426,
+    2784765189571
+  ],
+  "rates": {
+    "add": {
+      "train_counts": [
+        3326,
+        1515,
+        477
+      ],
+      "test_counts": [
+        3314,
+        2108,
+        702
+      ],
+      "flat": 0.211199,
+      "per_second": [
+        0.213187,
+        0.198872,
+        0.243285
+      ],
+      "nats_per_event": -0.000898
+    },
+    "cancel": {
+      "train_counts": [
+        5304,
+        2432,
+        459
+      ],
+      "test_counts": [
+        2336,
+        2295,
+        566
+      ],
+      "flat": 0.325457,
+      "per_second": [
+        0.33997,
+        0.319245,
+        0.234104
+      ],
+      "nats_per_event": 0.00446
+    },
+    "execute": {
+      "train_counts": [
+        2264,
+        627,
+        262
+      ],
+      "test_counts": [
+        2921,
+        1187,
+        419
+      ],
+      "flat": 0.125218,
+      "per_second": [
+        0.145116,
+        0.082305,
+        0.133628
+      ],
+      "nats_per_event": 0.017406
+    }
+  },
+  "midpoint": {
+    "same": {
+      "train_bins": 1259,
+      "test_bins": 1079,
+      "intercept_cents": -0.802735,
+      "cents_per_100_shares": 0.382451,
+      "error_reduction": 0.279051
+    },
+    "fixed": {
+      "train_bins": 1259,
+      "test_bins": 1079,
+      "intercept_cents": -0.495284,
+      "cents_per_100_shares": 1.052073,
+      "error_reduction": 0.146788
+    },
+    "previous": {
+      "train_bins": 1258,
+      "test_bins": 1078,
+      "intercept_cents": -0.647565,
+      "cents_per_100_shares": -0.033337,
+      "error_reduction": -0.003318
+    }
+  }
+}

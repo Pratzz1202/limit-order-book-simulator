@@ -69,14 +69,19 @@ parse rejects and the distribution of work across workers.
 
 ## External data
 
+For a ten-level sample that starts with orders already resting, use
+[historical depth replay](historical.md). It preserves source timestamps
+and counts newly exposed prices separately.
+
+For a complete stream starting from an empty book, use the ID-based converter.
+
 ```sh
 python3 scripts/regress_lobster.py --messages Message.csv --orderbook OrderBook.csv \
   --depth 2 --tolerance 0
 ```
 
-The comparison requires a feed starting from an empty book, with IDs and
-sizes in the supported signed 32-bit range. It checks prices and displayed
-sizes at each supported update against the corresponding source row.
+IDs and sizes must fit signed 32-bit integers. The regression checks
+prices and displayed sizes at each supported update against the source row.
 Visible executions reduce resting size. Hidden executions, cross trades
 and halt markers are skipped. This checks visible depth only.
 
