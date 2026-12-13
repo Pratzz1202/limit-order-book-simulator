@@ -1,5 +1,7 @@
 # Proposal 04: Zero-Allocation Hot Path, Data-Oriented Engine & Redundancy Cleanup
 
+> **Roadmap Stage:** **Stage 1 Prerequisite** (§4 Redundancy Ledger + CMake packaging for **JOSS**) & **Stage 2 Primary Milestone — QD + Systems SWE** (**ACM/SPEC ICPE** target; executes immediately after PRs #1–#4).
+
 ## 1. Gap & Evidence in Current Codebase
 Despite preallocating `OrderStore` slots (`--order-pool-orders`) and `idIndex_` PMR buckets, the runtime path still violates deterministic low-latency principles in six places:
 1. **Cross-thread heap allocations on every message:** `EngineEvent` (`include/domain/engine_types.h:13-23`) and `Order` (`include/domain/order.h:56-80`) hold four `std::string` fields (`timestamp` duplicated on both `EngineEvent` and `Order`, plus `symbol` and `owner`), forcing producer allocation and consumer deallocation inside `SpscQueue<EngineEvent>`.
@@ -48,10 +50,11 @@ Despite preallocating `OrderStore` slots (`--order-pool-orders`) and `idIndex_` 
 1. Update `include/runtime/spsc_queue.h` and `include/io/async_writer.h` to hold `alignas(64) size_t headCache_` and `tailCache_` shadows, refreshing atomics only on cached boundary misses (`[[unlikely]]`).
 2. Push fixed-size POD `TradeRecord` / `QuoteRecord` structs through the async ring buffer and move `appendPrice` / `appendFixed` formatting off the matching thread onto the I/O worker thread.
 
-### D. Open-Loop Benchmark & HDR Histogram
+### D. Open-Loop Benchmark, HDR Histogram & Linux PMU Evaluation
 1. Add `--arrival-rate` (open-loop Poisson/periodic schedule) to `bench/bench_main.cpp` to measure true service + queue latency free of Coordinated Omission.
 2. Add batched micro-op timing (`K = 64` ops per bracket with compiler memory barriers) to `bench/latency.cpp` to resolve sub-42 ns operations on Apple M3.
 3. Replace `LatencyDigest` (`1 ms` fixed array) in `scripts/lobtools.py` with base-2/sub-bucket HDR histogram bucketing up to `10 s`.
+4. Add a reproducible Linux bare-metal benchmark runner (`isolcpus`, fixed CPU governor, transparent/explicit huge pages) capturing `perf_event` PMU counters (`IPC`, `L1-dcache-load-misses`, `LLC-load-misses`, `dTLB-load-misses`, `branch-misses`) and add an external baseline adapter (e.g., **Liquibook**) verified through the same deterministic parity oracle (`tests/test_replay.py`).
 
 ## 4. Redundancy & Bloat Removal Ledger (Post PRs #1–#4)
 Once PRs #1–#4 are merged, clean up the remaining confirmed code redundancies in the same refactor or small cleanup commits:
@@ -61,6 +64,7 @@ Once PRs #1–#4 are merged, clean up the remaining confirmed code redundancies 
 4. **`tools/gen_synth_fast.cpp:34-43`:** Delete duplicated `decimalsFromTickScale` and reuse `decimalsForTickScale` from `include/domain/price_format.h`.
 5. **`scripts/` plotting & benchmark runners:** Extract shared CLI/trial-rotation boilerplate between `scripts/bench_compare.py` and `scripts/measure_scaling.py` and plotting setup across `plot_price.py`, `plot_spread_hist.py`, and `latency_hist.py` into `scripts/lobtools.py`.
 6. **Strict `-Wsign-conversion` cleanliness:** Convert `OrderStore` index parameters consistently so `-DORDERBOOK_STRICT_CONVERSIONS=ON` compiles cleanly under `-Werror` and can be enabled in CI.
+7. **Stage 1 Packaging (JOSS readiness):** Add a clean CMake `install()` + `find_package(orderbook_simulator)` export target and minimal library usage example.
 
 ## 5. Falsifiable Acceptance Criteria
 1. **Strict zero steady-state allocations (`bench/latency.cpp`):** Hooked `operator new` steady-state allocation count must equal **`0`** across *all* operations—including `OrderBook` with active `GTD`/`DAY` expiries, iceberg reserves, pegged orders, and unreserved-equivalent dynamic sizing within pool bounds.
@@ -69,3 +73,4 @@ Once PRs #1–#4 are merged, clean up the remaining confirmed code redundancies 
    - `FlatIdMap` + `OrderBook` shuffled `reduce` and `cancel_add` mean latency (`bench/latency.cpp`) must drop below `idIndex_` (`std::pmr::unordered_map`) baseline (`22.3 ns` / `70.4 ns` in `results/latency.md`) with zero regression in `test_replay.py` byte-for-byte parity.
    - `SpscQueue` cross-thread ping-pong throughput test (`tests/test_main.cpp`) must strictly exceed the uncached `SpscQueue` baseline.
 3. **Strict conversion build:** `cmake -DORDERBOOK_WERROR=ON -DORDERBOOK_STRICT_CONVERSIONS=ON` builds cleanly with zero warnings across all targets.
+4. **Bare-metal Linux PMU & External Baseline (`ICPE` bar):** On an isolated-core, fixed-frequency Linux host, report multi-trial confidence intervals for `p50`/`p99`/`p999` open-loop latency alongside `IPC`, `LLC-load-misses`, `dTLB-load-misses`, and `branch-misses` across empirical sparse/dense/burst workloads, demonstrating lower tail latency and LLC misses against both `HEAD` and **Liquibook** under identical parity oracle verification.
