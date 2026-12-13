@@ -2,8 +2,10 @@
 
 ## Text input
 
-Use one line per message and a single trading day. Times have one-second
-resolution. Input order breaks ties. Blank lines and lines starting with
+Use one line per message and a single trading day. Event times accept
+up to nine fractional digits, such as `09:30:00.000000001`. The engine
+retains those digits in its output. Session and expiry deadlines remain
+whole seconds. Input order breaks ties. Blank lines and lines starting with
 `#` are ignored but count toward the source line number (`seq`).
 
 ```text

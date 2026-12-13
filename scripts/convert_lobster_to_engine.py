@@ -5,13 +5,7 @@ import csv
 from decimal import Decimal
 from pathlib import Path
 
-
-def timestamp(value):
-    seconds = Decimal(value)
-    if not 0 <= seconds < 86400:
-        raise ValueError(f"invalid time {value}")
-    s = int(seconds)
-    return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
+from feed_time import clock, parse_ns
 
 
 def convert(messages, output, symbol, scale, strict=False):
@@ -31,7 +25,7 @@ def convert(messages, output, symbol, scale, strict=False):
             oid, qty = int(order_id), int(size)
             if not 0 < oid <= 2147483647 or not 0 < qty <= 2147483647:
                 raise ValueError(f"line {line}: order ID or size outside the engine range")
-            ts = timestamp(time)
+            ts = clock(parse_ns(time))
             if kind == 1:
                 if oid in orders or direction not in ("B", "1", "S", "-1"):
                     raise ValueError(f"line {line}: duplicate order or invalid side")

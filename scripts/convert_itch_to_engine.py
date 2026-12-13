@@ -5,6 +5,8 @@ import csv
 import os
 import sys
 
+from feed_time import NS, clock, parse_ns
+
 def normalize_side(s):
     if s is None:
         return None
@@ -32,7 +34,7 @@ def parse_int(val):
         return None
 
 def make_time_converter(unit):
-    """Convert time since midnight to the engine's one-second resolution."""
+    """Preserve fractional event times without converting through floating point."""
     divisor = {"hms": None, "seconds": 1, "millis": 10**3,
                "micros": 10**6, "nanos": 10**9}[unit]
 
@@ -44,17 +46,12 @@ def make_time_converter(unit):
             parts = raw.split(":")
             if len(parts) != 3:
                 raise ValueError(f"expected HH:MM:SS, got {raw!r}")
-            h, m, sec = (int(p) for p in parts)
-            if not (0 <= h < 24 and 0 <= m < 60 and 0 <= sec < 60):
+            h, m = map(int, parts[:2])
+            sec = parse_ns(parts[2])
+            if not (0 <= h < 24 and 0 <= m < 60 and sec < 60 * NS):
                 raise ValueError(f"time out of range: {raw!r}")
-            return f"{h:02d}:{m:02d}:{sec:02d}"
-        total = int(float(raw) // divisor)
-        if not 0 <= total < 24 * 3600:
-            raise ValueError(
-                f"{raw!r} is {total}s after midnight, outside a single day "
-                f"-- is --time-unit {unit} correct?"
-            )
-        return f"{total // 3600:02d}:{(total % 3600) // 60:02d}:{total % 60:02d}"
+            return clock((h * 3600 + m * 60) * NS + sec)
+        return clock(parse_ns(raw, divisor))
 
     return convert
 

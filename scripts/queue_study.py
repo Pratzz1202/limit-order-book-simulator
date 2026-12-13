@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from itertools import zip_longest
 from pathlib import Path
 
-from measure_flow import NS, digest
+from feed_time import NS, parse_ns
+from measure_flow import digest
 
 
 @dataclass
@@ -81,8 +82,7 @@ def study(messages, books):
     for i, (msg, row) in enumerate(zip_longest(messages, books)):
         if msg is None or row is None:
             raise ValueError("unpaired input")
-        sec, _, ns = msg[0].partition(".")
-        t = int(sec) * NS + int(ns.ljust(9, "0"))
+        t = parse_ns(msg[0])
         kind, oid, qty, px, side = map(int, msg[1:])
         times.append(t)
         mids.append(int(row[0]) + int(row[2]))

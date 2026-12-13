@@ -1184,6 +1184,23 @@ TEST_CASE(test_restore_risk_fifo_and_expiry) {
     }
 }
 
+TEST_CASE(test_fractional_event_clock_and_whole_second_expiry) {
+    EventParser parser(100);
+    auto add = parser.parseLine("09:30:00.000000001 LIMIT BUY 99 3", 1);
+    REQUIRE(add.ok && add.event.timestamp == "09:30:00.000000001");
+    REQUIRE(add.event.timestampSeconds == 34200);
+    REQUIRE(parser.parseLine("X,09:30:00.7,1", 2).ok);
+    for (const auto* bad : {"09:30:00.", "09:30:00.1.2", "09:30:00.1234567890", "09:30:00.-1"})
+        REQUIRE(!parser.parseLine(std::string(bad) + " MARKET BUY 1", 3).ok);
+    MatchingEngine engine({}, {});
+    REQUIRE(engine.processLine("09:30:00.5 LIMIT BUY 99 3 id=5 tif=GTD gtd=09:30:01").status ==
+            EventStatus::ACK);
+    REQUIRE(engine.processLine("09:30:00.999999999 MARKET SELL 1").filledQty == 1);
+    REQUIRE(engine.processLine("09:30:01.000000000 MARKET SELL 1").filledQty == 0);
+    REQUIRE(engine.stats().expiries == 1);
+    REQUIRE(!parser.parseLine("09:30:00 LIMIT BUY 99 1 tif=GTD gtd=09:30:01.5", 4).ok);
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;

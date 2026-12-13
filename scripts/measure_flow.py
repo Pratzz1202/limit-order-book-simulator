@@ -11,7 +11,8 @@ from itertools import zip_longest
 from pathlib import Path
 from statistics import mean
 
-NS = 10**9
+from feed_time import NS, parse_ns
+
 BIN = 10 * NS
 START, SPLIT, END = 34210 * NS, 46800 * NS, 57590 * NS
 EVENT = {1: "add", 2: "cancel", 3: "cancel", 4: "execute"}
@@ -73,8 +74,7 @@ def collect(messages, books):
     for msg, book in zip_longest(messages, books):
         if msg is None or book is None:
             raise ValueError("unpaired rows")
-        seconds, _, fraction = msg[0].partition(".")
-        now = int(seconds) * NS + int(fraction.ljust(9, "0"))
+        now = parse_ns(msg[0])
         new = tuple(map(int, book[:4]))
         if previous is None:
             if not START - BIN <= now < START:

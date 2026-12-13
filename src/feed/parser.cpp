@@ -10,6 +10,16 @@ bool parseInt(std::string_view s, int& out) {
     auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), out);
     return error == std::errc{} && end == s.data() + s.size();
 }
+// Keep the exact input timestamp on events. Expiry deadlines are whole seconds.
+int64_t eventSeconds(const std::string& timestamp) {
+    const auto dot = timestamp.find('.');
+    if (dot == std::string::npos) return EventParser::parseTimeSeconds(timestamp).value_or(-1);
+    const auto digits = std::string_view(timestamp).substr(dot + 1);
+    if (digits.empty() || digits.size() > 9 ||
+        digits.find_first_not_of("0123456789") != std::string_view::npos)
+        return -1;
+    return EventParser::parseTimeSeconds(timestamp.substr(0, dot)).value_or(-1);
+}
 } // namespace
 
 EventParser::EventParser(int64_t tickScale) : tickScale_(tickScale) {}
@@ -113,7 +123,7 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
     EngineEvent ev;
     ev.seq = seq;
     ev.timestamp = ts;
-    ev.timestampSeconds = parseTimeSeconds(ts).value_or(-1);
+    ev.timestampSeconds = eventSeconds(ts);
     ev.symbol = defaultSymbol;
 
     if (word == "CANCEL") {
@@ -314,7 +324,7 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
     EngineEvent ev;
     ev.seq = seq;
     ev.timestamp = parts[1];
-    ev.timestampSeconds = parseTimeSeconds(parts[1]).value_or(-1);
+    ev.timestampSeconds = eventSeconds(parts[1]);
     ev.symbol = defaultSymbol;
 
     if (tag == 'X') {
