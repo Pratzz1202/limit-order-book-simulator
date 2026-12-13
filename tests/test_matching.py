@@ -138,7 +138,42 @@ def run(engine, seed, work):
     print(f"seed={seed} events={len(commands)} trades={len(fills)} quotes={len(quotes)}")
 
 
+def run_extended_features(engine, work):
+    feed = work / "extended.txt"
+    feed.write_text("\n".join([
+        "09:30:00 LIMIT SELL 100.00 10 id=1 peak=4 owner=S1",
+        "09:30:01 LIMIT BUY 98.00 5 id=2 tif=DAY owner=B1",
+        "09:30:02 LIMIT BUY 0 4 id=3 peg=PRIMARY",
+        "09:30:03 LIMIT BUY 0 4 id=4 peg=MID",
+        "A,09:30:04,5,BUY,100.00,7,GTC,DEFAULT,B2",
+        "09:30:05 LIMIT BUY 99.00 3 id=6 tif=GTD gtd=09:31:00",
+        "O,09:31:00,DEFAULT",
+        "A,09:31:01,7,BUY,101.00,6,GTC,DEFAULT,B3",
+        "A,09:31:02,8,SELL,99.00,4,GTC,DEFAULT,S2",
+        "C,09:31:03,DEFAULT",
+        "16:00:00 MARKET SELL 2 id=9",
+    ]) + "\n")
+    baseline = {}
+    for backend in ("map", "flat", "ladder"):
+        cwd = work / ("ext_" + backend)
+        (cwd / "data").mkdir(parents=True)
+        cmd = [engine, feed, "--backend", backend, "--quotes-all", "--quotes-depth", "3",
+               "--self-trade-prevention", "--check-invariants-every", "1"]
+        if backend == "ladder":
+            cmd.append("--ladder-auto")
+        subprocess.run(cmd, cwd=cwd, stdout=subprocess.DEVNULL, check=True, timeout=30)
+        for name in ("trades.csv", "quotes.csv", "events.csv"):
+            content = (cwd / "data" / name).read_bytes()
+            if name not in baseline:
+                baseline[name] = content
+            elif baseline[name] != content:
+                raise AssertionError(f"extended features: {backend} {name} differs from map")
+
+
 if __name__ == "__main__":
+    engine_path = Path(sys.argv[1]).resolve()
     for seed in (7, 42, 1202, 9913, 86753):
         with TemporaryDirectory() as tmp:
-            run(Path(sys.argv[1]).resolve(), seed, Path(tmp))
+            run(engine_path, seed, Path(tmp))
+    with TemporaryDirectory() as tmp:
+        run_extended_features(engine_path, Path(tmp))

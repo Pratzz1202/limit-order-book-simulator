@@ -23,7 +23,10 @@ if not os.path.exists(args.quotes):
 q = pd.read_csv(args.quotes)
 if args.symbol and "symbol" in q.columns:
     q = q[q["symbol"] == args.symbol]
-q = q[pd.notna(q.get("spread"))]
+if "spread" not in q.columns:
+    print("[plot_spread] missing 'spread' column in quotes CSV", file=sys.stderr)
+    sys.exit(1)
+q = q[q["spread"].notna()]
 
 plt.figure()
 if len(q):

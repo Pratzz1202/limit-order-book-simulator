@@ -18,16 +18,23 @@ INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"', re.M)
 def layer_of(path):
     parts = path.replace("\\", "/").split("/")
     for i, p in enumerate(parts):
-        if p in ("include", "src") and i + 1 < len(parts) and parts[i + 1] in ALLOWED:
-            return parts[i + 1]
+        if p in ("include", "src") and i + 1 < len(parts):
+            nxt = parts[i + 1]
+            if nxt in ALLOWED:
+                return nxt
+            if p == "src" and nxt == "main.cpp":
+                return "runtime"
     return None
 
 def main():
     violations = []
     checked = 0
-    for root, _, files in os.walk("."):
-        if any(skip in root for skip in ("/build", "/.git", "/.venv")):
-            continue
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [
+            d for d in dirs
+            if d not in (".git", ".venv", "venv", "build")
+            and not d.startswith(("build-", "cmake-build-"))
+        ]
         for name in files:
             if not name.endswith((".h", ".cpp")):
                 continue
@@ -36,7 +43,9 @@ def main():
             if src_layer is None:
                 continue
             checked += 1
-            for inc in INCLUDE.findall(open(path).read()):
+            with open(path, encoding="utf-8") as f:
+                content = f.read()
+            for inc in INCLUDE.findall(content):
                 dep = inc.split("/")[0]
                 if dep not in ALLOWED or dep == src_layer:
                     continue

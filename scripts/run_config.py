@@ -27,6 +27,9 @@ def main():
             return json.load(f)
 
     cfg = load_config(args.config)
+    if not isinstance(cfg, dict):
+        print(f"[config] expected mapping in {args.config}", file=sys.stderr)
+        sys.exit(2)
 
     if "input" not in cfg:
         print("[config] missing required field: input", file=sys.stderr)
@@ -35,10 +38,15 @@ def main():
     cmd = [args.engine, cfg["input"]]
     known = {"input"}
 
+    path_keys = {"trades_csv", "quotes_csv", "events_csv", "latency_csv", "run_meta"}
+
     def add_flag(flag, key):
         known.add(key)
         if key in cfg and cfg[key] is not None:
-            cmd.extend([flag, str(cfg[key])])
+            val = str(cfg[key])
+            if key in path_keys and val == "":
+                val = "-"
+            cmd.extend([flag, val])
 
     def add_bool(flag, key):
         known.add(key)

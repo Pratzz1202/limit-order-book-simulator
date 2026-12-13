@@ -2,16 +2,22 @@ import argparse
 import csv
 import heapq
 import os
+import re
 import shutil
 import sys
+import tempfile
 
 from lobtools import sharded_patterns
+
+SHARD_RE = re.compile(r"\.t\d+(?:\.[^/\\]+)?$")
 
 def find_shards(path):
     import glob as _glob
     files = []
     for pat in sharded_patterns(path):
-        files.extend(_glob.glob(pat))
+        for match in _glob.glob(pat):
+            if SHARD_RE.search(match):
+                files.append(match)
     stem, suffix = os.path.splitext(path)
     parse_path = stem + ".parse" + suffix
     if files and os.path.isfile(parse_path):
@@ -65,35 +71,57 @@ def _merge_by_seq(files, out_path, readers):
         readers.append((f, r))  # ownership transfers to the caller's finally
         heapq.heappush(heap, (seq, len(readers) - 1, row))
 
-    with open(out_path, "w", newline="") as out:
-        w = csv.writer(out, lineterminator="\n")
-        if header:
-            w.writerow(header)
-        while heap:
-            seq, idx, row = heapq.heappop(heap)
-            w.writerow(row)
-            f, r = readers[idx]
-            nxt = next(r, None)
-            if nxt is not None:
-                nseq = parse_seq(nxt)
-                if nseq is None or nseq < seq:
-                    return False
-                heapq.heappush(heap, (nseq, idx, nxt))
-    return True
+    out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".merge_", suffix=".tmp", dir=out_dir)
+    ok = False
+    try:
+        with os.fdopen(fd, "w", newline="") as out:
+            w = csv.writer(out, lineterminator="\n")
+            if header:
+                w.writerow(header)
+            while heap:
+                seq, idx, row = heapq.heappop(heap)
+                w.writerow(row)
+                f, r = readers[idx]
+                nxt = next(r, None)
+                if nxt is not None:
+                    nseq = parse_seq(nxt)
+                    if nseq is None or nseq < seq:
+                        return False
+                    heapq.heappush(heap, (nseq, idx, nxt))
+        os.replace(tmp_path, out_path)
+        ok = True
+        return True
+    finally:
+        if not ok and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 def concat_files(files, out_path):
     header = None
-    with open(out_path, "w", newline="") as out:
-        w = csv.writer(out, lineterminator="\n")
-        for path in files:
-            with open(path, "r", newline="") as f:
-                r = csv.reader(f)
-                h = next(r, None)
-                if header is None and h is not None:
-                    header = h
-                    w.writerow(header)
-                for row in r:
-                    w.writerow(row)
+    out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".concat_", suffix=".tmp", dir=out_dir)
+    ok = False
+    try:
+        with os.fdopen(fd, "w", newline="") as out:
+            w = csv.writer(out, lineterminator="\n")
+            for path in files:
+                with open(path, "r", newline="") as f:
+                    r = csv.reader(f)
+                    h = next(r, None)
+                    if h is None:
+                        continue
+                    if header is None:
+                        header = h
+                        w.writerow(header)
+                    elif header != h:
+                        raise ValueError(f"inconsistent shard header in {path}")
+                    for row in r:
+                        w.writerow(row)
+        os.replace(tmp_path, out_path)
+        ok = True
+    finally:
+        if not ok and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 def main():
     ap = argparse.ArgumentParser()
@@ -107,7 +135,8 @@ def main():
     if not shards:
         if os.path.exists(in_path):
             out_path = args.out or (in_path + ".merged.csv")
-            shutil.copyfile(in_path, out_path)
+            if os.path.abspath(in_path) != os.path.abspath(out_path):
+                shutil.copyfile(in_path, out_path)
             print(f"[merge] no shards found; copied -> {out_path}")
             return
         print(f"[merge] no input or shards found for {in_path}", file=sys.stderr)

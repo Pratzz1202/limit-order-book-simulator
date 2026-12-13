@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from decimal import Decimal, InvalidOperation
 import os
 import sys
 
@@ -17,12 +18,13 @@ def normalize_side(s):
         return "SELL"
     return None
 
-def parse_float(val):
+def parse_decimal(val):
     if val is None or val == "":
         return None
     try:
-        return float(val)
-    except ValueError:
+        d = Decimal(str(val).strip())
+        return d if d.is_finite() else None
+    except (InvalidOperation, ValueError):
         return None
 
 def parse_int(val):
@@ -32,6 +34,12 @@ def parse_int(val):
         return int(val)
     except ValueError:
         return None
+
+def valid_order_id(oid):
+    return oid is not None and 0 < oid <= 2147483647
+
+def clean_token(val):
+    return (val or "").strip()
 
 def make_time_converter(unit):
     """Preserve fractional event times without converting through floating point."""
@@ -59,7 +67,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--input", required=True, help="ITCH CSV file (already decoded)")
     p.add_argument("--out", required=True, help="Output engine text file")
-    p.add_argument("--px-scale", type=float, default=10000.0, help="Price scale divisor")
+    p.add_argument("--px-scale", type=Decimal, default=Decimal("10000"), help="Price scale divisor")
     p.add_argument("--symbol", default="")
 
     p.add_argument("--time-col", default="timestamp")
@@ -79,6 +87,10 @@ def main():
     p.add_argument("--decimals", type=int, default=6,
                    help="decimal places for converted prices")
     args = p.parse_args()
+
+    if args.px_scale <= 0 or not args.px_scale.is_finite():
+        print("[itch] --px-scale must be finite and > 0", file=sys.stderr)
+        sys.exit(2)
 
     to_time = make_time_converter(args.time_unit)
     outdir = os.path.dirname(args.out)
@@ -102,43 +114,51 @@ def main():
             typ = str(row.get(args.type_col, "")).strip().upper()
             oid = parse_int(row.get(args.id_col))
             side = normalize_side(row.get(args.side_col))
-            price = parse_float(row.get(args.price_col))
+            price = parse_decimal(row.get(args.price_col))
             qty = parse_int(row.get(args.qty_col))
-            symbol = row.get(args.symbol_col, "") if args.symbol_col in row else ""
+            symbol = clean_token(row.get(args.symbol_col, "")) if args.symbol_col in row else ""
             if not symbol:
                 symbol = args.symbol or "DEFAULT"
+            if any(c.isspace() or c in ',"' for c in symbol):
+                print(f"[itch] {args.input}:{lineno}: invalid symbol {symbol!r}", file=sys.stderr)
+                sys.exit(1)
 
             new_oid = parse_int(row.get(args.new_id_col)) if args.new_id_col in row else None
-            new_price = parse_float(row.get(args.new_price_col)) if args.new_price_col in row else None
+            new_price = parse_decimal(row.get(args.new_price_col)) if args.new_price_col in row else None
             new_qty = parse_int(row.get(args.new_qty_col)) if args.new_qty_col in row else None
-            owner = row.get(args.owner_col, "") if args.owner_col in row else ""
+            owner = clean_token(row.get(args.owner_col, "")) if args.owner_col in row else ""
+            if any(c.isspace() for c in owner):
+                print(f"[itch] {args.input}:{lineno}: owner cannot contain whitespace {owner!r}", file=sys.stderr)
+                sys.exit(1)
 
             if typ in ("A", "ADD"):
                 if oid is None or side is None or price is None or qty is None:
                     continue
+                if not valid_order_id(oid) or qty <= 0 or qty > 2147483647 or price <= 0:
+                    print(f"[itch] {args.input}:{lineno}: out-of-range ADD fields", file=sys.stderr)
+                    sys.exit(1)
                 px = price / args.px_scale
                 owner_tok = f" owner={owner}" if owner else ""
                 out.write(f"{ts} LIMIT {side} {px:.{args.decimals}f} {qty} id={oid} symbol={symbol}{owner_tok}\n")
                 orders[oid] = (side, price, qty, owner, symbol)
 
             elif typ in ("D", "DELETE"):
-                if oid is None:
+                if not valid_order_id(oid) or oid not in orders:
                     continue
-                if oid in orders:
-                    symbol = orders[oid][4]
+                symbol = orders[oid][4]
                 out.write(f"{ts} CANCEL id={oid} symbol={symbol}\n")
                 orders.pop(oid, None)
 
             elif typ in ("C", "CANCEL", "E", "EXECUTE"):
-                if oid is None:
-                    continue
-                if oid not in orders:
+                if not valid_order_id(oid) or oid not in orders:
                     continue
                 side0, price0, qty0, owner0, sym0 = orders[oid]
                 if qty is None:
                     # full cancel
                     out.write(f"{ts} CANCEL id={oid} symbol={sym0}\n")
                     orders.pop(oid, None)
+                    continue
+                if qty <= 0:
                     continue
                 newq = qty0 - qty
                 if newq <= 0:
@@ -150,20 +170,24 @@ def main():
                     orders[oid] = (side0, price0, newq, owner0, sym0)
 
             elif typ in ("U", "REPLACE"):
-                if oid is None:
-                    continue
-                if oid not in orders:
+                if not valid_order_id(oid) or oid not in orders:
                     continue
                 side0, price0, qty0, owner0, sym0 = orders[oid]
                 if new_price is None:
                     new_price = price0
                 if new_qty is None:
                     new_qty = qty0
+                if new_price <= 0 or new_qty <= 0 or new_qty > 2147483647:
+                    print(f"[itch] {args.input}:{lineno}: out-of-range REPLACE fields", file=sys.stderr)
+                    sys.exit(1)
                 if new_oid is None or new_oid == oid:
                     px = new_price / args.px_scale
                     out.write(f"{ts} MODIFY id={oid} price={px:.{args.decimals}f} qty={new_qty} symbol={sym0}\n")
                     orders[oid] = (side0, new_price, new_qty, owner0, sym0)
                 else:
+                    if not valid_order_id(new_oid):
+                        print(f"[itch] {args.input}:{lineno}: out-of-range new_order_id {new_oid}", file=sys.stderr)
+                        sys.exit(1)
                     out.write(f"{ts} CANCEL id={oid} symbol={sym0}\n")
                     orders.pop(oid, None)
                     px = new_price / args.px_scale

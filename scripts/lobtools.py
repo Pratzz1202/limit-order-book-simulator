@@ -1,6 +1,7 @@
 """Shard discovery and bounded-memory latency statistics."""
 
 import glob
+import math
 import os
 import tempfile
 
@@ -24,21 +25,26 @@ def init_matplotlib_cache():
         "MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "lob-mpl-cache")
     )
 
-def sharded_patterns(path):
-    """Glob patterns matching per-thread shards of `path`."""
-    patterns = [path + ".t*"]
+def _add_suffix(path, suffix):
     dot = path.rfind(".")
     slash = max(path.rfind("/"), path.rfind("\\"))
     if dot != -1 and (slash == -1 or dot > slash):
-        patterns.append(path[:dot] + ".t*" + path[dot:])
+        return path[:dot] + suffix + path[dot:]
+    return path + suffix
+
+def sharded_patterns(path):
+    """Glob patterns matching per-thread shards of `path`."""
+    patterns = [path + ".t*"]
+    suffixed = _add_suffix(path, ".t*")
+    if suffixed not in patterns:
+        patterns.append(suffixed)
     return patterns
 
 def find_latency_files(path, threads=None):
     if threads is not None:
         if threads == 1:
             return [path] if os.path.isfile(path) else []
-        stem, ext = os.path.splitext(path)
-        files = [f"{stem}.t{i}{ext}" for i in range(threads)]
+        files = [_add_suffix(path, f".t{i}") for i in range(threads)]
         return files if all(os.path.isfile(f) for f in files) else []
 
     if os.path.exists(path):
@@ -84,13 +90,13 @@ class LatencyDigest:
         self.max = 0.0
 
     def add(self, value):
-        if value < 0:
-            raise ValueError("negative latency")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("latency must be finite and non-negative")
+        i = int(value)
         self.count += 1
         self.total += value
         if value > self.max:
             self.max = value
-        i = int(value)
         if 0 <= i <= self.max_ns:
             self._counts[i] += 1
         else:
