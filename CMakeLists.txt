@@ -140,6 +140,9 @@ if(ORDERBOOK_BUILD_TESTS)
                 $<TARGET_FILE:lobster_depth>)
       add_test(NAME market_study
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_market_study.py)
+      add_test(NAME quote_flow
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quote_flow.py
+                $<TARGET_FILE:orderbook_simulator>)
       add_test(NAME historical_flow
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flow.py)
       add_test(NAME replay_parity

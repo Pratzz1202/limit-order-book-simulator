@@ -40,13 +40,18 @@ cancellation with reason `NO_LIQUIDITY`. It produces no trade.
 
 Each backend matched 10,817,087 price-and-size pairs in the AAPL and GOOG
 samples from June 21, 2012. This count excludes each opening snapshot and
-149,013 newly visible levels. The [queue study](docs/queues.md) still
-found nine AAPL execution sequences that simple FIFO could not explain.
-Matching depth alone cannot verify who got filled.
+149,013 newly visible levels. The [order ID audit](docs/queues.md)
+found 30 executions where a known older order remained at the same
+displayed price. Matching depth alone cannot verify who got filled.
 
 The [historical study](docs/historical.md) tests whether order flow
 predicts the next ten-second move. A [separate 59-session comparison](docs/sessions.md)
 tests the rate of reported trades across dates.
+
+The [quote generator](docs/quote-flow.md) samples morning changes and
+checks the resulting paths against afternoon data. Conditioning on queue
+sizes improved the fit to displayed size on both stocks. The generator
+still underestimated the frequency of executions.
 
 ## When do auction rules change the price?
 
@@ -105,6 +110,8 @@ The [allocation and latency study](results/latency.md) measures the cost
 of canceling, replacing and reducing orders. Reusing ID index nodes
 removed steady-state allocations in the reserved workloads. Small
 books used more memory at setup, and some reductions got slower.
+[Hardware counters and stress tests](results/profile.md) cover 54 million
+timed operations and a two-million-message replay.
 
 On an Apple M3, closing a synthetic 2,047-price auction on the ladder
 took 82 µs after replacing repeated queue scans with a single price

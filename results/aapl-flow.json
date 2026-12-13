@@ -1,0 +1,108 @@
+{
+  "sha256": [
+    "6562394b996138d5c4527b1282e77a1a385e844110550c34628fbd73bc5411e5",
+    "ed75450031996e81bdc5fc985f6afe6851c81d7b2b39bccf13c56d845fe6ff5d"
+  ],
+  "training_changes": 57015,
+  "test_changes": 49788,
+  "test_fills": 12999,
+  "training_vs_test": {
+    "spread_cents": 3.96755,
+    "depth_shares": 24.84384,
+    "wait_ms": 15.09388,
+    "fills": 10527
+  },
+  "changes_per_path": 20000,
+  "runs": [
+    {
+      "seed": 7,
+      "queues": false,
+      "fallback": 0,
+      "spread_cents": 4.24533,
+      "depth_shares": 38.81682,
+      "wait_ms": 17.33963,
+      "fills": 3154
+    },
+    {
+      "seed": 7,
+      "queues": true,
+      "fallback": 0,
+      "spread_cents": 3.71865,
+      "depth_shares": 24.15314,
+      "wait_ms": 17.38828,
+      "fills": 3412
+    },
+    {
+      "seed": 42,
+      "queues": false,
+      "fallback": 0,
+      "spread_cents": 4.43608,
+      "depth_shares": 34.6439,
+      "wait_ms": 19.94758,
+      "fills": 3039
+    },
+    {
+      "seed": 42,
+      "queues": true,
+      "fallback": 0,
+      "spread_cents": 4.11659,
+      "depth_shares": 23.31278,
+      "wait_ms": 17.07972,
+      "fills": 3455
+    },
+    {
+      "seed": 1202,
+      "queues": false,
+      "fallback": 0,
+      "spread_cents": 4.09033,
+      "depth_shares": 40.03721,
+      "wait_ms": 18.46822,
+      "fills": 3199
+    },
+    {
+      "seed": 1202,
+      "queues": true,
+      "fallback": 0,
+      "spread_cents": 4.07063,
+      "depth_shares": 23.53804,
+      "wait_ms": 16.98686,
+      "fills": 3341
+    },
+    {
+      "seed": 9913,
+      "queues": false,
+      "fallback": 0,
+      "spread_cents": 4.31696,
+      "depth_shares": 33.48231,
+      "wait_ms": 21.04474,
+      "fills": 3149
+    },
+    {
+      "seed": 9913,
+      "queues": true,
+      "fallback": 0,
+      "spread_cents": 3.937,
+      "depth_shares": 21.16778,
+      "wait_ms": 19.8578,
+      "fills": 3501
+    },
+    {
+      "seed": 86753,
+      "queues": false,
+      "fallback": 0,
+      "spread_cents": 3.79,
+      "depth_shares": 37.43644,
+      "wait_ms": 15.7815,
+      "fills": 3260
+    },
+    {
+      "seed": 86753,
+      "queues": true,
+      "fallback": 0,
+      "spread_cents": 4.09851,
+      "depth_shares": 30.21432,
+      "wait_ms": 17.63136,
+      "fills": 3477
+    }
+  ]
+}

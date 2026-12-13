@@ -53,8 +53,8 @@ python3 scripts/measure_flow.py "$first_messages" "$first_book" \
   --later "$next_messages" "$next_book"
 ```
 
-The generator still produces stress workloads. Before using it as a
-model of exchange activity, compare a time-of-day baseline to a model
+The [quote generator](quote-flow.md) tests spread, size and waiting-time
+distributions on one date. For a multi-day study, compare a time-of-day baseline to a model
 that also conditions on queue size, using independent order-level
 sessions. Check realized spreads, queue sizes and interarrival times
 as well as counts.
