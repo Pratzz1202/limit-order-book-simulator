@@ -1,5 +1,7 @@
 # Proposal 02: Multi-Level Queue-Reactive Hawkes Simulation, MLOFI & LOB-Bench Metrics
 
+> **Roadmap Stage:** **Deferred / Optional — QR Track** (executes *after* PRs #1–#4, Proposal 04 [Stage 2], and Proposals 01 + 03 [Stage 3], since primary engineering/trading targets are **QD + QT** with **SWE** backup rather than generative ML / QR).
+
 ## 1. Gap & Evidence in Current Codebase
 - `scripts/measure_flow.py` (`docs/historical.md:41-45`) computes only **Level-1 Order Flow Imbalance (OFI)** and reports negative out-of-sample predictive error reduction for lagged 10-second returns (`-0.33%` GOOG, `-0.02%` AAPL) while testing an OLS model with an intercept against a zero-change baseline.
 - `scripts/quote_flow.py` (`docs/quote-flow.md`) generates **L1 best-quote changes only** from a memoryless morning transition pool conditioned on `(spread, bid_band, ask_band)`. Consequently:
@@ -50,9 +52,10 @@ Replace `quote_flow.py`'s ad-hoc 3-metric comparison with a unified evaluation m
 - Supersedes `quote_flow.py`'s heuristic L1 odds-multiplier (`factor = prior / morning`) once the time-rescaled Queue-Reactive Hawkes generator passes all parity and `LOB-Bench` checks.
 
 ## 5. Falsifiable Acceptance Criteria
-1. **MLOFI vs L1 OFI:** Contemporaneous out-of-sample $R^2$ on June 21, 2012 AAPL and GOOG using $K=10$ MLOFI / integrated OFI must strictly exceed the L1 OFI scores (`48.10%` AAPL, `27.91%` GOOG).
-2. **Distributional & Temporal Improvement over `quote_flow.py`:** On held-out afternoon AAPL/GOOG blocks (`13:00–15:59:50`), the time-rescaled Queue-Reactive Hawkes model must simultaneously reduce:
+1. **Multi-regime MBO dataset bar (required for publication claims):** All MLOFI, Queue-Reactive Hawkes, and `LOB-Bench` evaluations must validate across **multi-month, multi-stock modern MBO data** (spanning small-tick and large-tick regimes and multiple volatility dates), not solely June 21, 2012 AAPL/GOOG.
+2. **MLOFI vs L1 OFI:** Contemporaneous out-of-sample $R^2$ using $K=10$ MLOFI / integrated OFI must strictly exceed the L1 OFI scores (`48.10%` AAPL, `27.91%` GOOG on the baseline sample and consistently across modern tickers).
+3. **Distributional & Temporal Improvement over `quote_flow.py`:** On held-out afternoon blocks (`13:00–15:59:50`), the time-rescaled Queue-Reactive Hawkes model must simultaneously reduce:
    - Spread, size, and inter-arrival Wasserstein-1 distances relative to `quote_flow.py`'s morning Markov baseline (`4.07` cents / `23.54` shares / `17.39` ms AAPL; `8.15` cents / `35.29` shares / `62.74` ms GOOG),
    - Closing-block (`15:30–15:59:50`) execution-share error (from `16.4` pp gap down cleanly),
    - Trade-sign autocorrelation $L_1$ error over lags $1\dots 100$.
-3. **Engine Replay Parity:** 100% of generated messages must execute through `orderbook_simulator --check-invariants-every 1000` with zero rejections and zero depth/trade mismatches.
+4. **Engine Replay Parity:** 100% of generated messages must execute through `orderbook_simulator --check-invariants-every 1000` with zero rejections and zero depth/trade mismatches.
