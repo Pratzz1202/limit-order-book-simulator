@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(orderbook_simulator LANGUAGES CXX)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,8 +35,10 @@ add_library(orderbook_core
   src/runtime/thread_utils.cpp
 )
 
+target_compile_features(orderbook_core PUBLIC cxx_std_20)
 target_include_directories(orderbook_core PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/orderbook_simulator>"
 )
 
 # Refresh the source revision on incremental builds, including worktree switches.
@@ -56,7 +60,8 @@ find_path(NUMA_INCLUDE numa.h)
 if(NUMA_LIB AND NUMA_INCLUDE)
   target_include_directories(orderbook_core PRIVATE ${NUMA_INCLUDE})
   target_compile_definitions(orderbook_core PRIVATE HAVE_NUMA)
-  target_link_libraries(orderbook_core PRIVATE ${NUMA_LIB})
+  target_link_libraries(orderbook_core PRIVATE
+    "$<BUILD_INTERFACE:${NUMA_LIB}>" "$<INSTALL_INTERFACE:numa>")
   message(STATUS "orderbook: NUMA support enabled")
 else()
   message(STATUS "orderbook: NUMA support disabled (libnuma not found)")
@@ -93,7 +98,7 @@ else()
   )
 endif()
 
-target_link_libraries(orderbook_core PRIVATE orderbook_flags)
+target_link_libraries(orderbook_core PRIVATE "$<BUILD_INTERFACE:orderbook_flags>")
 
 add_executable(orderbook_simulator src/main.cpp)
 target_link_libraries(orderbook_simulator PRIVATE orderbook_core orderbook_flags)
@@ -176,3 +181,23 @@ if(ORDERBOOK_BUILD_TESTS)
     endif()
   endif()
 endif()
+
+# Consumers inherit C++20 and thread support, without local warning or tuning flags.
+set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/orderbook_simulator")
+install(TARGETS orderbook_core EXPORT OrderbookTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS orderbook_simulator RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(ORDERBOOK_BUILD_TOOLS)
+  install(TARGETS orderbook_recover lobster_depth auction_study orderbook_gen
+          RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/orderbook_simulator)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/orderbook_simulator)
+install(EXPORT OrderbookTargets NAMESPACE orderbook:: DESTINATION ${package_dir})
+configure_package_config_file(cmake/orderbook_simulatorConfig.cmake.in
+  "${CMAKE_CURRENT_BINARY_DIR}/orderbook_simulatorConfig.cmake"
+  INSTALL_DESTINATION ${package_dir})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/orderbook_simulatorConfig.cmake"
+        DESTINATION ${package_dir})

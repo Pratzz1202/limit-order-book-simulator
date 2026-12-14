@@ -24,6 +24,13 @@ jobs:
       - name: Run unit tests
         run: ctest --test-dir build --output-on-failure
 
+      - name: Test installed C++ library
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/prefix"
+          cmake -S examples/consumer -B build-consumer -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+          cmake --build build-consumer
+          ./build-consumer/fill_example
+
   sanitizers:
     name: asan + ubsan
     runs-on: ubuntu-latest
@@ -71,6 +78,9 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORDERBOOK_WERROR=ON
           cmake --build build -j
+
+      - name: Test scripts with plotting dependencies
+        run: python3 tests/test_scripts.py ./build/orderbook_simulator
 
       - name: Generate plot data
         run: |

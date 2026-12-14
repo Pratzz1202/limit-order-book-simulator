@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(fill_example LANGUAGES CXX)
+find_package(orderbook_simulator CONFIG REQUIRED)
+add_executable(fill_example main.cpp)
+target_link_libraries(fill_example PRIVATE orderbook::orderbook_core)

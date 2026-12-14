@@ -36,6 +36,10 @@ seq,symbol,timestamp,price,qty,buy_id,sell_id
 In `data/events.csv`, order 4 has an acknowledgement followed by a
 cancellation with reason `NO_LIQUIDITY`. It produces no trade.
 
+For use in another C++ project, see the [install and API example](docs/installation.md).
+The source is available under the [MIT license](LICENSE). See
+[contributing](CONTRIBUTING.md) for bug reports, support and tests.
+
 ## Can the engine reproduce historical quotes?
 
 Each backend (`map`, `flat`, and `ladder` when run individually per the
@@ -44,6 +48,12 @@ price-and-size pairs in the AAPL and GOOG samples from June 21, 2012. This count
 149,013 newly visible levels. The [order ID audit](docs/queues.md)
 found 30 executions where a known older order remained at the same
 displayed price. Matching depth alone cannot verify who got filled.
+
+Following [32,029 orders](docs/queues.md) that joined an existing best
+price let us check queue estimates against actual cancellations.
+On [four later BX dates](docs/bx-queue.md), the chosen rule beat
+proportional weighting in five of eight stock-day comparisons. Two
+were ties. Neither rule consistently beat the simple bounds.
 
 ## Does queue size predict executions?
 
