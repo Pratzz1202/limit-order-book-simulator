@@ -2,7 +2,7 @@
 
 These measurements are from [05e1fd0](https://github.com/Pratzz1202/limit-order-book-simulator/commit/05e1fd0a42dd2024aea9dfcc1c08a5dac7cbf079).
 See the [paired measurements](scaling.md) for the updated engine.
-Note that the 8-column CSVs linked below predate the `p95`, `p99`,
+Note that the 8-column CSVs linked below predate the `p99_ns`, `p999_ns`,
 `instructions`, and `cycles` columns now emitted by
 `scripts/bench_compare.py` at `HEAD`.
 

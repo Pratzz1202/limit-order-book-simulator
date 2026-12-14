@@ -1,6 +1,6 @@
 # Do trading rates carry over to later dates?
 
-**Time of day helped estimate the number of reported trades.** On 39
+**Time of day helped estimate when trades occurred.** On 39
 held-out AAPL sessions, a fixed profile of trades per minute beat one
 constant rate on every date. Removing the opening and closing half-hours
 left 38 wins, with a smaller gain.
@@ -22,9 +22,10 @@ are third-party minute bars. The 59 complete dates contain 32,300,208
 reported trades. The script uses timestamps and trade counts only.
 These counts do not identify the venue, the resting side, displayed
 queue size, or individual fills. Dates are disjoint, but daily
-observations can be correlated. The score compares rates against a deliberately
-simple constant-rate baseline (which mixes intraday shape with daily total
-volume drift) without assuming the counts follow a Poisson distribution exactly.
+observations can be correlated. The flat rate is the mean of the fitted minute rates,
+so the two forecasts have equal totals. The per-trade gain measures
+intraday shape. Scaling every count on a test day by the same positive
+factor leaves it unchanged. It cannot assess the daily total.
 
 ## Reproduce the minute test
 

@@ -49,7 +49,8 @@ explain why price changes can enter both sides of the regression.
 At an unchanged bid, count the change in displayed shares. At a better
 bid, count the new size. At a worse bid, subtract the old size. Subtract
 the corresponding ask contribution to get order flow imbalance. The
-second row drops price-changing events from the flow only.
+second row drops price-changing events from the flow but retains
+their price changes in the midpoint return.
 
 For each stock and row, fit a line with an intercept from 09:30:10 to
 13:00 Eastern and freeze it. Score from 13:00 to 15:59:50. Intervals
@@ -57,10 +58,8 @@ include the start and exclude the end. Empty bins stay in the sample.
 There are 1,259 training and 1,079 test bins. Lagging drops the first
 target in each period so no pair spans the split. Error reduction is
 one minus the sum of squared residuals divided by the sum of squared
-midpoint changes (a zero-change baseline, not a constant-drift
-intercept-only baseline). Negative values mean more error than predicting zero.
-Note that row 2 (`fixed`) excludes price-changing events from the RHS flow only,
-while leaving their price jumps in the LHS midpoint change.
+midpoint changes. This compares the fitted line to a forecast of zero
+change. A negative value means the fit produced more error.
 
 ## Does the queue size improve event rates?
 

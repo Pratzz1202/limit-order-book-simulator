@@ -109,7 +109,9 @@ for a separate experiment. The odds adjustment is our own heuristic.
    legal change by one. Apply the same rule if the queue bands have no
    legal move and sampling falls back to spread alone. The frozen control
    keeps all weights at one.
-3. Restart each path from the same morning quote (`train[0]` at `09:30:10`).
+3. Start every path from the first eligible morning quote at or after
+   09:30:10. Reset the simulated clock to 09:30:10 regardless of the
+   observation's recorded timestamp.
    Generate 5,000 changes per block and seed, independent of each block's true
    starting quote, duration, or observed event count. Replay both variants
    through the engine. Across both stocks, 600,000 changes and 93,584 fills
