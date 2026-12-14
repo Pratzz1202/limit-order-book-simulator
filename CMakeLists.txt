@@ -169,6 +169,10 @@ if(ORDERBOOK_BUILD_TESTS)
       add_test(NAME replay_parity
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_replay.py
                 $<TARGET_FILE:orderbook_simulator> $<TARGET_FILE:orderbook_gen>)
+      add_test(NAME python_scripts
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scripts.py
+                $<TARGET_FILE:orderbook_simulator>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endif()
   endif()
 endif()

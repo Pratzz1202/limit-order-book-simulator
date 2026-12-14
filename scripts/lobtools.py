@@ -1,12 +1,14 @@
 """Shard discovery and bounded-memory latency statistics."""
 
 import glob
+import math
+import re
 import os
 import tempfile
 
 __all__ = [
     "init_matplotlib_cache",
-    "sharded_patterns",
+    "shard_files",
     "find_latency_files",
     "iter_latency_values",
     "LatencyDigest",
@@ -24,29 +26,37 @@ def init_matplotlib_cache():
         "MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "lob-mpl-cache")
     )
 
-def sharded_patterns(path):
-    """Glob patterns matching per-thread shards of `path`."""
-    patterns = [path + ".t*"]
+def _parts(path):
+    # The C++ writer treats a leading dot as the start of the extension.
     dot = path.rfind(".")
-    slash = max(path.rfind("/"), path.rfind("\\"))
-    if dot != -1 and (slash == -1 or dot > slash):
-        patterns.append(path[:dot] + ".t*" + path[dot:])
-    return patterns
+    if dot > max(path.rfind("/"), path.rfind("\\")):
+        return path[:dot], path[dot:]
+    return path, ""
+
+
+def _add_suffix(path, suffix):
+    stem, extension = _parts(path)
+    return stem + suffix + extension
+
+
+def shard_files(path):
+    """Match only the output name produced by the engine for a numeric worker."""
+    stem, extension = _parts(path)
+    pattern = glob.escape(stem) + ".t*" + glob.escape(extension)
+    exact = re.compile(re.escape(stem) + r"\.t[0-9]+" + re.escape(extension))
+    return sorted(f for f in glob.iglob(pattern) if exact.fullmatch(f) and os.path.isfile(f))
+
 
 def find_latency_files(path, threads=None):
     if threads is not None:
         if threads == 1:
             return [path] if os.path.isfile(path) else []
-        stem, ext = os.path.splitext(path)
-        files = [f"{stem}.t{i}{ext}" for i in range(threads)]
+        files = [_add_suffix(path, f".t{i}") for i in range(threads)]
         return files if all(os.path.isfile(f) for f in files) else []
 
     if os.path.exists(path):
         return [path]
-    files = []
-    for pat in sharded_patterns(path):
-        files.extend(glob.glob(pat))
-    return sorted(set(files))
+    return shard_files(path)
 
 def iter_latency_values(paths):
     """Yield latency values from `paths` one at a time (never materialised)."""
@@ -84,13 +94,13 @@ class LatencyDigest:
         self.max = 0.0
 
     def add(self, value):
-        if value < 0:
-            raise ValueError("negative latency")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("latency must be finite and non-negative")
+        i = int(value)
         self.count += 1
         self.total += value
         if value > self.max:
             self.max = value
-        i = int(value)
         if 0 <= i <= self.max_ns:
             self._counts[i] += 1
         else:

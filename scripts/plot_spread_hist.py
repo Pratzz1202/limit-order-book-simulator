@@ -21,13 +21,20 @@ if not os.path.exists(args.quotes):
     print(f"[plot_spread] quotes not found: {args.quotes}", file=sys.stderr); sys.exit(1)
 
 q = pd.read_csv(args.quotes)
-if args.symbol and "symbol" in q.columns:
+if args.symbol:
+    if "symbol" not in q.columns:
+        sys.exit("[plot_spread] missing 'symbol' column in quotes CSV")
     q = q[q["symbol"] == args.symbol]
-q = q[pd.notna(q.get("spread"))]
+if "spread" not in q.columns:
+    print("[plot_spread] missing 'spread' column in quotes CSV", file=sys.stderr)
+    sys.exit(1)
+spreads = pd.to_numeric(q["spread"], errors="coerce")
+spreads = spreads[spreads.abs() < float("inf")]
+if spreads.empty:
+    sys.exit("[plot_spread] no finite spreads for the selected quotes")
 
 plt.figure()
-if len(q):
-    plt.hist(q["spread"], bins=50)
+plt.hist(spreads, bins=50)
 plt.title("Spread histogram")
 plt.xlabel("spread")
 plt.ylabel("count")

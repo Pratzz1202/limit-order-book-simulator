@@ -93,6 +93,21 @@ and halt markers are skipped. This checks visible depth only.
 Use `./build/orderbook_simulator --help` for risk limits, output paths and
 queue settings. Install `requirements.txt` for plotting and YAML configuration.
 
+## Decoded ITCH CSV
+
+`scripts/convert_itch_to_engine.py` accepts a decoded file with a unique
+positive 32-bit order ID per live order. Supply replacements in
+`new_order_id`, `new_price` and `new_qty`. Empty replacement fields
+keep their old values. Use `D` for deletion and `X` for partial cancellation.
+`E` and `C` require execution size and reduce resting depth. The conversion
+cannot reproduce the original aggressor, execution price or trade identity.
+The engine can independently match crossed input adds.
+
+Prices must be exactly representable at the requested decimal precision.
+Use a matching engine tick scale. On conversion failure the previous output
+is preserved. Deletions outside the captured history and unrecognized
+message types are ignored.
+
 ## Verify the synthetic workload
 
 The generator samples cancellation and replacement targets from recently
