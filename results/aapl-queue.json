@@ -1,20 +1,66 @@
 {
   "orders": {
-    "tracked": 8482,
-    "cancel": 6411,
-    "fill": 1918,
-    "optimistic_early": 150,
-    "pessimistic_missed": 61,
-    "left_window": 144,
-    "conflict": 9,
-    "open_at_end": 0
+    "tracked": 20538,
+    "cancel": 15974,
+    "fill": 4129,
+    "optimistic_early": 430,
+    "pessimistic_missed": 243,
+    "conflict": 28,
+    "left_window": 406,
+    "open_at_end": 1
+  },
+  "conflict_makers": 20,
+  "observations": 27364,
+  "mae_shares": {
+    "linear": 84.3212,
+    "sqrt": 110.575663,
+    "square": 58.378127,
+    "log": 125.124396,
+    "optimistic": 33.211446,
+    "pessimistic": 146.014508
   },
   "fifo_conflicts": [
+    {
+      "row": 2116,
+      "tracked": 19300155,
+      "executed": 19300157,
+      "ahead": 0
+    },
+    {
+      "row": 2116,
+      "tracked": 19300157,
+      "executed": 19300157,
+      "ahead": 100
+    },
+    {
+      "row": 2124,
+      "tracked": 19300166,
+      "executed": 19300166,
+      "ahead": 100
+    },
+    {
+      "row": 2125,
+      "tracked": 19300171,
+      "executed": 19300171,
+      "ahead": 100
+    },
     {
       "row": 30544,
       "tracked": 42747009,
       "executed": 42747844,
       "ahead": 0
+    },
+    {
+      "row": 30544,
+      "tracked": 42747844,
+      "executed": 42747844,
+      "ahead": 200
+    },
+    {
+      "row": 35345,
+      "tracked": 46741010,
+      "executed": 46741010,
+      "ahead": 17
     },
     {
       "row": 52631,
@@ -41,6 +87,24 @@
       "ahead": 0
     },
     {
+      "row": 97901,
+      "tracked": 91126670,
+      "executed": 91126670,
+      "ahead": 1
+    },
+    {
+      "row": 99048,
+      "tracked": 91914778,
+      "executed": 91914842,
+      "ahead": 0
+    },
+    {
+      "row": 99048,
+      "tracked": 91914842,
+      "executed": 91914842,
+      "ahead": 100
+    },
+    {
       "row": 183348,
       "tracked": 151906233,
       "executed": 151906233,
@@ -53,6 +117,54 @@
       "ahead": 800
     },
     {
+      "row": 287483,
+      "tracked": 223026727,
+      "executed": 223026738,
+      "ahead": 0
+    },
+    {
+      "row": 287483,
+      "tracked": 223026738,
+      "executed": 223026738,
+      "ahead": 100
+    },
+    {
+      "row": 304088,
+      "tracked": 234077732,
+      "executed": 234077740,
+      "ahead": 0
+    },
+    {
+      "row": 304088,
+      "tracked": 234077740,
+      "executed": 234077740,
+      "ahead": 100
+    },
+    {
+      "row": 306451,
+      "tracked": 235551498,
+      "executed": 235551500,
+      "ahead": 0
+    },
+    {
+      "row": 306451,
+      "tracked": 235551500,
+      "executed": 235551500,
+      "ahead": 100
+    },
+    {
+      "row": 325561,
+      "tracked": 248779782,
+      "executed": 248779782,
+      "ahead": 100
+    },
+    {
+      "row": 325563,
+      "tracked": 248779854,
+      "executed": 248779854,
+      "ahead": 100
+    },
+    {
       "row": 374475,
       "tracked": 271938899,
       "executed": 271938899,
@@ -62,6 +174,18 @@
       "row": 376981,
       "tracked": 273293773,
       "executed": 273293773,
+      "ahead": 100
+    },
+    {
+      "row": 397291,
+      "tracked": 285429382,
+      "executed": 285429388,
+      "ahead": 0
+    },
+    {
+      "row": 397291,
+      "tracked": 285429388,
+      "executed": 285429388,
       "ahead": 100
     }
   ],
@@ -84,34 +208,34 @@
     },
     "1-100": {
       "1": {
-        "messages": 1520,
-        "shares": 96598,
-        "edge_cents": 5.3248,
-        "drift_cents": -4.25846,
-        "markout_cents": 1.06634
+        "messages": 2617,
+        "shares": 161574,
+        "edge_cents": 4.99309,
+        "drift_cents": -3.99476,
+        "markout_cents": 0.99833
       },
       "10": {
-        "messages": 1516,
-        "shares": 96171,
-        "edge_cents": 5.33387,
-        "drift_cents": -4.62037,
-        "markout_cents": 0.71351
+        "messages": 2607,
+        "shares": 160798,
+        "edge_cents": 5.00405,
+        "drift_cents": -4.58474,
+        "markout_cents": 0.41931
       }
     },
     "101+": {
       "1": {
-        "messages": 395,
-        "shares": 30434,
-        "edge_cents": 4.75787,
-        "drift_cents": -4.03724,
-        "markout_cents": 0.72062
+        "messages": 1508,
+        "shares": 104733,
+        "edge_cents": 4.12164,
+        "drift_cents": -4.38458,
+        "markout_cents": -0.26294
       },
       "10": {
-        "messages": 392,
-        "shares": 29834,
-        "edge_cents": 4.80495,
-        "drift_cents": -5.63143,
-        "markout_cents": -0.82647
+        "messages": 1491,
+        "shares": 101261,
+        "edge_cents": 4.19898,
+        "drift_cents": -7.3584,
+        "markout_cents": -3.15941
       }
     }
   },

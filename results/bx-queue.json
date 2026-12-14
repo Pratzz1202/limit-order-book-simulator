@@ -1,0 +1,216 @@
+{
+  "training": "2019-07-30",
+  "selected": {
+    "AAPL": "square",
+    "GOOG": "square"
+  },
+  "sessions": {
+    "2019-07-30": {
+      "sha256": "a0a057010cc5172cfaf2d8a7b4d5f133557fa47b3a5837fcf985b6e5533e50eb",
+      "AAPL": {
+        "orders": {
+          "tracked": 827,
+          "cancel": 711,
+          "fill": 116,
+          "optimistic_early": 1,
+          "open_at_end": 0
+        },
+        "conflict_makers": 0,
+        "observations": 564,
+        "mae_shares": {
+          "linear": 33.04093,
+          "sqrt": 47.462818,
+          "square": 18.508766,
+          "log": 55.736146,
+          "optimistic": 30.716312,
+          "pessimistic": 50.01773
+        }
+      },
+      "GOOG": {
+        "orders": {
+          "tracked": 391,
+          "cancel": 365,
+          "fill": 25,
+          "pessimistic_missed": 1,
+          "open_at_end": 1
+        },
+        "conflict_makers": 0,
+        "observations": 319,
+        "mae_shares": {
+          "linear": 11.040084,
+          "sqrt": 11.368224,
+          "square": 10.530518,
+          "log": 11.508276,
+          "optimistic": 9.272727,
+          "pessimistic": 11.003135
+        }
+      }
+    },
+    "2019-08-30": {
+      "sha256": "99b08ce5e0e860246e1d6716394513a06845ed632c8dc838b807d43f4c756fa0",
+      "AAPL": {
+        "orders": {
+          "tracked": 7236,
+          "cancel": 6945,
+          "fill": 286,
+          "optimistic_early": 16,
+          "conflict": 5,
+          "pessimistic_missed": 3,
+          "open_at_end": 0
+        },
+        "conflict_makers": 4,
+        "observations": 3531,
+        "mae_shares": {
+          "linear": 147.431341,
+          "sqrt": 164.812259,
+          "square": 82.694788,
+          "log": 168.682654,
+          "optimistic": 165.517417,
+          "pessimistic": 35.25262
+        }
+      },
+      "GOOG": {
+        "orders": {
+          "tracked": 492,
+          "cancel": 488,
+          "fill": 4,
+          "pessimistic_missed": 1,
+          "optimistic_early": 2,
+          "open_at_end": 0
+        },
+        "conflict_makers": 0,
+        "observations": 442,
+        "mae_shares": {
+          "linear": 13.610523,
+          "sqrt": 14.017048,
+          "square": 12.838358,
+          "log": 14.143397,
+          "optimistic": 15.117647,
+          "pessimistic": 9.628959
+        }
+      }
+    },
+    "2019-10-30": {
+      "sha256": "0dca86f76483fdef6070a791c39085ddf6a4d8bdbf51440bf69162cdb747371e",
+      "AAPL": {
+        "orders": {
+          "tracked": 864,
+          "fill": 85,
+          "cancel": 777,
+          "conflict": 2,
+          "optimistic_early": 4,
+          "open_at_end": 0
+        },
+        "conflict_makers": 2,
+        "observations": 259,
+        "mae_shares": {
+          "linear": 6.998757,
+          "sqrt": 6.295938,
+          "square": 7.543655,
+          "log": 5.66034,
+          "optimistic": 9.868726,
+          "pessimistic": 0.003861
+        }
+      },
+      "GOOG": {
+        "orders": {
+          "tracked": 74,
+          "cancel": 67,
+          "fill": 7,
+          "open_at_end": 0
+        },
+        "conflict_makers": 0,
+        "observations": 41,
+        "mae_shares": {
+          "linear": 1.305644,
+          "sqrt": 1.337492,
+          "square": 1.289514,
+          "log": 1.347312,
+          "optimistic": 0.02439,
+          "pessimistic": 2.585366
+        }
+      }
+    },
+    "2019-12-30": {
+      "sha256": "b7a56dafeaa8300308e24828b21f5595909b0fff3b5182b5c2f160917f76302f",
+      "AAPL": {
+        "orders": {
+          "tracked": 4754,
+          "cancel": 4671,
+          "fill": 80,
+          "optimistic_early": 3,
+          "conflict": 3,
+          "open_at_end": 0
+        },
+        "conflict_makers": 3,
+        "observations": 2899,
+        "mae_shares": {
+          "linear": 7.448532,
+          "sqrt": 7.846891,
+          "square": 6.920102,
+          "log": 8.034948,
+          "optimistic": 3.457744,
+          "pessimistic": 10.817868
+        }
+      },
+      "GOOG": {
+        "orders": {
+          "tracked": 27,
+          "cancel": 26,
+          "fill": 1,
+          "open_at_end": 0
+        },
+        "conflict_makers": 0,
+        "observations": 17,
+        "mae_shares": {
+          "linear": 0.0,
+          "sqrt": 0.0,
+          "square": 0.0,
+          "log": 0.0,
+          "optimistic": 0.0,
+          "pessimistic": 0.0
+        }
+      }
+    },
+    "2020-01-30": {
+      "sha256": "88441729b65575d518b3e9132925a91f994182af9b5b45b60218296be0c257a8",
+      "AAPL": {
+        "orders": {
+          "tracked": 999,
+          "fill": 99,
+          "cancel": 900,
+          "optimistic_early": 4,
+          "open_at_end": 0
+        },
+        "conflict_makers": 0,
+        "observations": 423,
+        "mae_shares": {
+          "linear": 2.691136,
+          "sqrt": 2.833022,
+          "square": 2.083866,
+          "log": 2.838792,
+          "optimistic": 3.061466,
+          "pessimistic": 1.134752
+        }
+      },
+      "GOOG": {
+        "orders": {
+          "tracked": 68,
+          "cancel": 61,
+          "fill": 7,
+          "open_at_end": 0
+        },
+        "conflict_makers": 0,
+        "observations": 37,
+        "mae_shares": {
+          "linear": 0.0,
+          "sqrt": 0.0,
+          "square": 0.0,
+          "log": 0.0,
+          "optimistic": 0.0,
+          "pessimistic": 0.0
+        }
+      }
+    }
+  }
+}

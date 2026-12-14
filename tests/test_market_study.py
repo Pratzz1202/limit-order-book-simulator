@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from measure_flow import NS, Window, day_rates
-from queue_study import Join, markouts, study
+from queue_study import Join, Tracker, WEIGHTS, advance, markouts, study
 from session_rates import sessions, evaluate
 
 
@@ -29,6 +29,22 @@ class MarketStudyTest(unittest.TestCase):
         other = Join(2, 100, 5, 10)
         other.update(1, 3, 5, 20)
         self.assertEqual(other.update(4, 3, 1, 19), "conflict")
+
+    def test_cancellation_side_and_overlapping_joins(self):
+        for weight in WEIGHTS.values():
+            self.assertEqual(advance(0, 12, 4, weight), 0)
+            self.assertEqual(advance(12, 12, 4, weight), 8)
+        self.assertAlmostEqual(advance(3, 12, 4, float), 2)
+        tracker = Tracker()
+        tracker.event(1, 1, 100, 1, 2, 5, 15, True)
+        tracker.event(2, 1, 100, 1, 3, 5, 20, True)
+        tracker.event(3, 1, 100, 3, 1, 10, 10)
+        self.assertEqual(tracker.observations, 2)
+        self.assertAlmostEqual(tracker.errors["linear"], 10 / 3)
+        tracker.event(4, 1, 100, 4, 3, 2, 8)
+        self.assertEqual(tracker.summary()["orders"]["conflict"], 2)
+        self.assertEqual(tracker.summary()["conflict_makers"], 1)
+        self.assertEqual(tracker.summary()["orders"]["open_at_end"], 0)
 
     def test_count_conflicts_and_lost_visibility(self):
         # Two separate resting bids. A later execution contradicts simple FIFO.

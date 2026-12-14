@@ -26,7 +26,8 @@ def frames(stream):
 
 
 class Book:
-    def __init__(self):
+    def __init__(self, tracker=None):
+        self.tracker = tracker
         self.orders = {}
         self.levels = {b"B": Counter(), b"S": Counter()}
         self.last = 0
@@ -51,8 +52,13 @@ class Book:
     def add(self, oid, side, qty, px):
         if not oid or oid in self.orders or side not in self.levels or not qty or not px:
             raise ValueError("invalid add")
+        levels = self.levels[side]
+        observe = self.tracker is not None and START <= self.last < END
+        at_best = observe and levels[px] > 0 and px == (max(levels) if side == b"B" else min(levels))
         self.orders[oid] = side, qty, px
-        self.levels[side][px] += qty
+        levels[px] += qty
+        if observe:
+            self.tracker.event(self.last, side, px, 1, oid, qty, levels[px], at_best)
 
     def apply(self, msg, symbol):
         kind = msg[:1]
@@ -80,6 +86,9 @@ class Book:
         if not 0 < removed <= qty:
             raise ValueError("invalid reduction")
         levels[px] -= removed
+        if self.tracker is not None and START <= self.last < END:
+            event = 4 if kind in (b"E", b"C") else 3 if removed == qty else 2
+            self.tracker.event(self.last, side, px, event, oid, removed, levels[px])
         if not levels[px]:
             del levels[px]
         if qty == removed:
@@ -93,8 +102,8 @@ class Book:
             self.add(new_id, side, size, price)
 
 
-def read_day(stream):
-    books = {s.encode(): Book() for s in SYMBOLS}
+def read_day(stream, trackers=None):
+    books = {s.encode(): Book(trackers[s] if trackers else None) for s in SYMBOLS}
     locates = {}
     events = []
     times = []

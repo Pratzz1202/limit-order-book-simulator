@@ -7,11 +7,25 @@ import subprocess
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
+from math import log1p
 from itertools import zip_longest
 from pathlib import Path
 
 from feed_time import NS, parse_ns
 from measure_flow import digest
+
+
+# Models see only aggregate quantities. An order's own messages stop scoring.
+WEIGHTS = {"linear": float, "sqrt": lambda q: q ** 0.5, "square": lambda q: q * q, "log": log1p}
+
+
+def advance(front, other_before, removed, weight):
+    """Expected shares ahead after another order cancels at this level."""
+    back = max(0, other_before - front)
+    if not front or not back:
+        return max(0, front - removed)
+    p_behind = weight(back) / (weight(front) + weight(back))
+    return min(other_before - removed, max(0, front - removed * (1 - p_behind)))
 
 
 @dataclass
@@ -25,6 +39,7 @@ class Join:
 
     def __post_init__(self):
         self.lower = self.upper = self.ahead = self.ahead_at_entry
+        self.estimates = dict.fromkeys(WEIGHTS, self.ahead_at_entry)
 
     def update(self, kind, order, qty, displayed):
         """Keep estimates blind to other orders' IDs. Use IDs only for the audit."""
@@ -42,15 +57,80 @@ class Join:
                 return "conflict"
             self.early |= qty > self.lower
             self.upper -= qty
+            for name, front in self.estimates.items():
+                self.estimates[name] = max(0, front - qty)
         else:
             # A cancellation behind the tracked order cannot remove more than
             # the back of the queue. Cap the pessimistic estimate accordingly.
             self.upper = min(self.upper, displayed - self.size)
+            for name, front in self.estimates.items():
+                self.estimates[name] = advance(front, displayed - self.size + qty, qty, WEIGHTS[name])
         self.lower = max(0, self.lower - qty)
         if order not in self.behind:
             self.ahead -= qty
         if not 0 <= self.lower <= self.ahead <= self.upper <= displayed - self.size:
             raise ValueError("inconsistent shares ahead")
+
+
+class Tracker:
+    """Track all existing-best joins. Price windows and venue clocks belong to the caller."""
+
+    def __init__(self):
+        self.active = {}
+        self.counts = Counter()
+        self.conflicts = []
+        self.errors = Counter()
+        self.observations = 0
+
+    def event(self, row, side, price, kind, oid, qty, displayed, at_best=False):
+        filled = None
+        key = side, price
+        live = self.active.get(key, {})
+        for tracked, join in list(live.items()):
+            outcome = join.update(kind, oid, qty, displayed)
+            if not outcome:
+                if kind in (2, 3):
+                    self.observations += 1
+                    for name, estimate in join.estimates.items():
+                        self.errors[name] += abs(estimate - join.ahead)
+                    self.errors["optimistic"] += join.ahead - join.lower
+                    self.errors["pessimistic"] += join.upper - join.ahead
+                continue
+            del live[tracked]
+            self.counts[outcome] += 1
+            if outcome == "conflict":
+                self.conflicts.append(dict(row=row, tracked=tracked, executed=oid, ahead=join.ahead))
+            elif join.early:
+                self.counts["optimistic_early"] += 1
+            if outcome == "fill":
+                if qty <= join.upper:
+                    self.counts["pessimistic_missed"] += 1
+                filled = join.ahead_at_entry
+        if kind == 1 and at_best and displayed > qty:
+            if oid in live:
+                raise ValueError("duplicate tracked order")
+            live[oid] = Join(oid, price, qty, displayed - qty)
+            self.counts["tracked"] += 1
+        if live:
+            self.active[key] = live
+        else:
+            self.active.pop(key, None)
+        return filled
+
+    def trim(self, side, tail):
+        for key in list(self.active):
+            if side == key[0] and side * (tail - key[1]) > 0:
+                self.counts["left_window"] += len(self.active.pop(key))
+
+    def summary(self):
+        counts = self.counts.copy()
+        counts["open_at_end"] = sum(map(len, self.active.values()))
+        if counts["tracked"] != sum(counts[k] for k in ("cancel", "fill", "left_window",
+                                                       "conflict", "open_at_end")):
+            raise ValueError("missing tracked outcomes")
+        return dict(orders=dict(counts), conflict_makers=len({c["executed"] for c in self.conflicts}),
+                    observations=self.observations,
+                    mae_shares={k: round(v / self.observations, 6) for k, v in self.errors.items()})
 
 
 def markouts(timestamps, mids, fills, horizon):
@@ -73,11 +153,9 @@ def markouts(timestamps, mids, fills, horizon):
 
 
 def study(messages, books):
-    active = {}
+    tracker = Tracker()
     times, mids, fills = [], [], []
     first = {"1-100": [], "101+": []}
-    conflicts = []
-    counts = Counter()
     old = None
     for i, (msg, row) in enumerate(zip_longest(messages, books)):
         if msg is None or row is None:
@@ -90,41 +168,14 @@ def study(messages, books):
             offset = 2 if side == 1 else 0
             if kind == 4:
                 fills.append((i, side, px, qty))
-            join = active.get(side)
-            if join is None:
-                if kind == 1 and px == int(old[offset]):
-                    active[side] = Join(oid, px, qty, int(old[offset + 1]))
-                    counts["tracked"] += 1
-            else:
-                # Other-side messages cannot change this side in the verified feed.
-                tail = int(row[offset + 36])
-                outcome = None
-                if px == join.price:
-                    total = next((int(row[j + 1]) for j in range(offset, 40, 4)
-                                  if int(row[j]) == px), 0)
-                    outcome = join.update(kind, oid, qty, total)
-                if not outcome and side * (tail - join.price) > 0:
-                    outcome = "left_window"
-                if outcome:
-                    counts[outcome] += 1
-                    if outcome == "conflict":
-                        conflicts.append(dict(row=i + 1, tracked=join.order, executed=oid,
-                                              ahead=join.ahead))
-                    elif join.early:
-                        counts["optimistic_early"] += 1
-                    if outcome == "fill":
-                        if qty <= join.upper:
-                            counts["pessimistic_missed"] += 1
-                        group = "1-100" if join.ahead_at_entry <= 100 else "101+"
-                        first[group].append(fills[-1])
-                    del active[side]
+            total = next((int(row[j + 1]) for j in range(offset, 40, 4) if int(row[j]) == px), 0)
+            filled = tracker.event(i + 1, side, px, kind, oid, qty, total, px == int(old[offset]))
+            if filled is not None:
+                first["1-100" if filled <= 100 else "101+"].append(fills[-1])
+            tracker.trim(side, int(row[offset + 36]))
         old = row
-    counts["open_at_end"] = len(active)
-    if counts["tracked"] != sum(counts[k] for k in ("cancel", "fill", "left_window",
-                                                   "conflict", "open_at_end")):
-        raise ValueError("missing tracked outcomes")
     groups = {"all_visible": fills, **first}
-    return {"orders": dict(counts), "fifo_conflicts": conflicts,
+    return {**tracker.summary(), "fifo_conflicts": tracker.conflicts,
             "markouts": {k: {str(h): markouts(times, mids, v, h) for h in (1, 10)}
                          for k, v in groups.items()}}
 
