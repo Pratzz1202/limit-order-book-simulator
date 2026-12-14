@@ -849,9 +849,14 @@ std::optional<OrderBook::AuctionMatch> OrderBook::indicativeAuction() const {
 
 int64_t OrderBook::runAuction(const std::string& timestamp) {
     const auto indication = indicativeAuction();
-    if (!indication) return 0;
-    const Price bestPx = indication->priceTicks;
     return withSides([&](auto& sides) -> int64_t {
+        // An uncrossed book can still have new references after the auction.
+        if (!indication) {
+            repricePeggedOrders(sides);
+            emitQuote(timestamp);
+            return 0;
+        }
+        const Price bestPx = indication->priceTicks;
         auto& bids = bidsOf(sides);
         auto& asks = asksOf(sides);
         int64_t executedQty = 0;
@@ -1141,8 +1146,36 @@ void OrderBook::refreshIceberg(LevelInfo& lvl, OrderIdx idx) {
 template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     if (pegging_ || peggedIds_.empty()) return;
     pegging_ = true;
+    // Freeze priority before moving anything. At a common destination, pegs
+    // join behind existing orders in their previous best-price/FIFO order.
+    const auto count = peggedIds_.size();
+    if (count > 1) {
+        pegPriority_.clear();
+        pegLevels_.clear();
+        pegPriority_.reserve(count);
+        pegLevels_.reserve(count);
+        // Visit only levels containing pegs, including when the other side
+        // has a deep book with no pegged orders.
+        for (int id : peggedIds_) {
+            const auto i = idIndex_.at(id);
+            const auto side = static_cast<OrderSide>(store_.side[i]);
+            const Price px = store_.price[i];
+            pegLevels_.emplace_back(side, side == OrderSide::BUY ? -px : px);
+        }
+        std::sort(pegLevels_.begin(), pegLevels_.end());
+        auto end = std::unique(pegLevels_.begin(), pegLevels_.end());
+        for (auto it = pegLevels_.begin(); it != end; ++it) {
+            auto [side, key] = *it;
+            const auto& book = side == OrderSide::BUY ? bidsOf(sides) : asksOf(sides);
+            const auto* level = book.find(side == OrderSide::BUY ? -key : key);
+            if (!level) throw std::logic_error("missing peg level");
+            for (auto i = level->head; i != kNoOrder; i = store_.next[i])
+                if (store_.pegType[i]) pegPriority_.push_back(store_.id[i]);
+        }
+    }
     std::vector<int> toErase;
-    for (int id : peggedIds_) {
+    for (size_t pos = 0; pos < count; ++pos) {
+        const int id = count == 1 ? *peggedIds_.begin() : pegPriority_.at(pos);
         auto it = idIndex_.find(id);
         if (it == idIndex_.end()) {
             toErase.push_back(id);

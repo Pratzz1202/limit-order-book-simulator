@@ -1,4 +1,5 @@
 #include "runtime/run_meta.h"
+#include "build_revision.h"
 
 #include <chrono>
 #include <ctime>
@@ -86,9 +87,12 @@ static std::string gitCommitHash() {
         std::string ref = head.substr(4);
         while (!ref.empty() && ref.front() == ' ')
             ref.erase(ref.begin());
-        std::string hash = readFileTrim((gitDir / ref).string());
+        auto common = gitDir;
+        const auto shared = readFileTrim((gitDir / "commondir").string());
+        if (!shared.empty()) common /= shared;
+        std::string hash = readFileTrim((common / ref).string());
         if (!hash.empty()) return hash;
-        std::ifstream packed(gitDir / "packed-refs");
+        std::ifstream packed(common / "packed-refs");
         std::string line;
         while (std::getline(packed, line)) {
             if (line.empty() || line[0] == '#' || line[0] == '^') continue;
@@ -162,7 +166,8 @@ void writeRunMeta(const Args& args, const EngineConfig& cfg, const RiskConfig& r
     out << "  \"start_time\": \"" << startIso << "\",\n";
     out << "  \"end_time\": \"" << endIso << "\",\n";
     out << "  \"wall_seconds\": " << std::fixed << std::setprecision(6) << sum.wallSeconds << ",\n";
-    out << "  \"git_commit\": \"" << jsonEscape(gitCommitHash()) << "\",\n";
+    out << "  \"git_commit\": \"" << ORDERBOOK_BUILD_GIT_SHA << "\",\n";
+    out << "  \"runtime_git_commit\": \"" << jsonEscape(gitCommitHash()) << "\",\n";
     out << "  \"input_file\": \"" << jsonEscape(inputPath) << "\",\n";
     out << "  \"input_bytes\": " << bytes << ",\n";
     out << "  \"backend\": \""

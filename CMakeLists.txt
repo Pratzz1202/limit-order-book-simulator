@@ -37,6 +37,16 @@ target_include_directories(orderbook_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+# Refresh the source revision on incremental builds, including worktree switches.
+set(revision_header "${CMAKE_CURRENT_BINARY_DIR}/build_revision.h")
+add_custom_target(orderbook_revision
+  COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${revision_header}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/revision.cmake"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  BYPRODUCTS "${revision_header}"
+  VERBATIM)
+add_dependencies(orderbook_core orderbook_revision)
+target_include_directories(orderbook_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 find_package(Threads REQUIRED)
 # PUBLIC: every consumer of this static library needs the thread runtime too.
 target_link_libraries(orderbook_core PUBLIC Threads::Threads)
@@ -125,6 +135,9 @@ endif()
 if(ORDERBOOK_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME run_metadata
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_metadata.py
+              $<TARGET_FILE:orderbook_simulator> "${revision_header}")
     add_test(NAME lobster_regression
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lobster.py
               $<TARGET_FILE:orderbook_simulator>)
