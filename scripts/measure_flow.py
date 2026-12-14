@@ -123,7 +123,10 @@ def price_score(train, test, feature):
     if not baseline:
         raise ValueError("no midpoint movement in test period")
     loss = sum((w - intercept - slope * z)**2 for z, w in zip(u, v))
+    drift_loss = sum((w - my)**2 for w in v)
     return dict(train_bins=len(x), test_bins=len(u), intercept_cents=round(intercept, 6),
+                training_mean_cents=round(my, 6),
+                reduction_vs_training_mean=round(1 - loss / drift_loss, 6) if drift_loss else None,
                 cents_per_100_shares=round(100 * slope, 6),
                 error_reduction=round(1 - loss / baseline, 6))
 

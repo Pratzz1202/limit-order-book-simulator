@@ -35,6 +35,11 @@ a stream with known order history.
 
 ## Does order flow predict the next ten seconds?
 
+The lagged fit also lost to a constant forecast of the morning mean
+midpoint change. Relative to that forecast, squared error increased by
+0.154% for AAPL and 0.424% for GOOG. The table below uses zero as the
+forecast for every test interval.
+
 No improvement over predicting zero midpoint change in either sample.
 The same flow explained part of the move **within** its own interval.
 
