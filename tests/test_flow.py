@@ -59,6 +59,9 @@ class FlowTest(unittest.TestCase):
         train.flow, train.move = [-1, 0, 1], [-200, 0, 200]
         test.flow, test.move = [1, -1, 0], [-200, 200, 0]
         self.assertEqual(price_score(train, test, "same")["error_reduction"], -3)
+        train.move = [0, 200, 400]
+        score = price_score(train, test, "same")
+        self.assertAlmostEqual(score["reduction_vs_training_mean"], 1 - 11 / 5, places=6)
 
 
 if __name__ == "__main__":

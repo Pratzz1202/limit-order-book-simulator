@@ -108,9 +108,9 @@ def draw(rng, pool, q, odds=1.0):
     return rng.choices(legal, weights)[0] if legal else None
 
 
-def generate(pools, seed_quote, count, seed, conditioned, odds=1.0):
+def generate(pools, seed_quote, count, seed, conditioned, odds=1.0, stop=None):
     rng = random.Random(seed)
-    q = seed_quote._replace(time=START, trade=False)
+    q = seed_quote._replace(time=START if stop is None else seed_quote.time, trade=False)
     path = [q]
     fallbacks = 0
     for _ in range(count):
@@ -120,6 +120,8 @@ def generate(pools, seed_quote, count, seed, conditioned, odds=1.0):
             step = draw(rng, pools.get(q.spread), q, odds)
         if step is None:
             raise ValueError(f"no legal training transition at spread {q.spread}")
+        if stop is not None and q.time + step.wait >= stop:
+            break
         i = step.side
         px, qty = list(q.prices), list(q.sizes)
         px[i] = px[1 - i] + (step.spread if i == 0 else -step.spread)
@@ -128,6 +130,9 @@ def generate(pools, seed_quote, count, seed, conditioned, odds=1.0):
         if px[1] <= 0 or q.time >= 57600 * NS:
             raise ValueError("generated path left the trading session or price grid")
         path.append(q)
+    else:
+        if stop is not None:
+            raise ValueError("time block exceeded the simulation step limit")
     return path, fallbacks
 
 
@@ -196,14 +201,21 @@ def verify(engine, folder, path):
     return feed
 
 
-def distribution(path):
+def distribution(path, stop=None):
     spread, depth, waits = Counter(), Counter(), Counter()
-    for a, b in zip(path, path[1:]):
+    for i, (a, b) in enumerate(zip(path, path[1:])):
         dt = b.time - a.time
         spread[a.spread] += dt
         for size in a.sizes:
             depth[size] += dt
-        waits[dt] += 1
+        if stop is None or i > 0:
+            waits[dt] += 1
+    if stop is not None:
+        # Exposure includes the final quote. Boundary gaps are censored waits.
+        last = path[-1]
+        spread[last.spread] += stop - last.time
+        for size in last.sizes:
+            depth[size] += stop - last.time
     return spread, depth, waits
 
 
@@ -220,8 +232,8 @@ def distance(a, b):
     return area / (na * nb)
 
 
-def compare(path, reference):
-    spread, depth, wait = [distance(a, b) for a, b in zip(distribution(path), reference)]
+def compare(path, reference, stop=None):
+    spread, depth, wait = [distance(a, b) for a, b in zip(distribution(path, stop), reference)]
     return dict(spread_cents=round(spread, 5), depth_shares=round(depth, 5),
                 wait_ms=round(wait / 1e6, 5), fills=sum(q.trade for q in path[1:]))
 
@@ -238,7 +250,7 @@ def previous_odds(quotes, start):
     return execution_odds(previous)
 
 
-def calibrate(train, test, pools, engine, folder, count):
+def calibrate(train, test, pools, engine, folder):
     morning = execution_odds(train[1:])
     quotes = train + test
     rows = []
@@ -247,7 +259,8 @@ def calibrate(train, test, pools, engine, folder, count):
         prior = previous_odds(quotes, start)
         factor = prior / morning
         observed = [q for q in test if start <= q.time < stop]
-        reference = distribution(observed)
+        initial = next(q for q in reversed(quotes) if q.time < start)._replace(time=start, trade=False)
+        reference = distribution([initial, *observed], stop)
         if not all(sum(c.values()) for c in reference):
             raise ValueError("insufficient changes in evaluation block")
         row = dict(start=clock(start), end=clock(stop), changes=len(observed),
@@ -256,15 +269,18 @@ def calibrate(train, test, pools, engine, folder, count):
         for name, odds in (("frozen", 1.0), ("rolling", factor)):
             scores = []
             for seed in SEEDS:
-                path, misses = generate(pools, train[0], count, f"{start}-{seed}", True, odds)
+                path, misses = generate(pools, initial, 1_000_000, f"{start}-{seed}", True, odds, stop)
                 verify(engine, folder, path)
-                scores.append(dict(fallback=misses, **compare(path, reference)))
+                score = compare(path, reference, stop)
+                changes = len(path) - 1
+                scores.append(dict(fallback=misses, changes=changes, share=score["fills"] / changes, **score))
             row[name] = {k: median(s[k] for s in scores) for k in scores[0]}
             row[name]["fills_by_seed"] = [s["fills"] for s in scores]
+            row[name]["changes_by_seed"] = [s["changes"] for s in scores]
         rows.append(row)
 
     def error(row, name):
-        share = row["previous_share"] if name == "previous" else row[name]["fills"] / count
+        share = row["previous_share"] if name == "previous" else row[name]["share"]
         return abs(share - row["executions"] / row["changes"])
 
     errors = {name: round(100 * mean(error(r, name) for r in rows), 5)
@@ -289,8 +305,7 @@ def run(args):
         (folder / "data").mkdir()
         engine = args.build.resolve() / "orderbook_simulator"
         if args.calibrate:
-            report["changes_per_path"] = args.events
-            report.update(calibrate(train, test, pools, engine, folder, args.events))
+            report.update(calibrate(train, test, pools, engine, folder))
             return report
         reference = distribution(test)
         if not all(sum(counter.values()) for counter in reference):
@@ -314,11 +329,15 @@ if __name__ == "__main__":
     parser.add_argument("messages", type=Path)
     parser.add_argument("orderbook", type=Path)
     parser.add_argument("--build", default=Path("build"), type=Path)
-    parser.add_argument("--events", type=int, default=20000)
+    parser.add_argument("--events", type=int, help="fixed path length outside calibration (default 20000)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--calibrate", action="store_true", help="test lagged execution odds by half-hour")
     mode.add_argument("--out", type=Path, help="save the verified queue-conditioned seed 42 feed")
     args = parser.parse_args()
+    if args.calibrate and args.events is not None:
+        parser.error("--calibrate uses elapsed time and cannot take --events")
+    if args.events is None:
+        args.events = 20000
     if args.events < 1:
         parser.error("--events must be positive")
     try:

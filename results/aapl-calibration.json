@@ -4,7 +4,6 @@
     "ed75450031996e81bdc5fc985f6afe6851c81d7b2b39bccf13c56d845fe6ff5d"
   ],
   "training_changes": 57015,
-  "changes_per_path": 5000,
   "seeds": [
     7,
     42,
@@ -14,8 +13,8 @@
   ],
   "mae_percentage_points": {
     "previous": 3.63236,
-    "frozen": 6.43037,
-    "rolling": 4.82037
+    "frozen": 6.43363,
+    "rolling": 4.9229
   },
   "blocks": [
     {
@@ -27,30 +26,48 @@
       "previous_share": 0.21638039,
       "frozen": {
         "fallback": 0,
-        "spread_cents": 3.10527,
-        "depth_shares": 26.49771,
-        "wait_ms": 191.34363,
-        "fills": 873,
+        "changes": 8333,
+        "share": 0.1726926186900774,
+        "spread_cents": 3.18408,
+        "depth_shares": 29.44438,
+        "wait_ms": 186.34499,
+        "fills": 1460,
         "fills_by_seed": [
-          815,
-          871,
-          909,
-          879,
-          873
+          1402,
+          1477,
+          1460,
+          1416,
+          1495
+        ],
+        "changes_by_seed": [
+          8359,
+          8324,
+          8306,
+          8333,
+          8657
         ]
       },
       "rolling": {
         "fallback": 0,
-        "spread_cents": 3.31818,
-        "depth_shares": 22.32911,
-        "wait_ms": 179.83455,
-        "fills": 926,
+        "changes": 8247,
+        "share": 0.1896848842934515,
+        "spread_cents": 3.09576,
+        "depth_shares": 25.42014,
+        "wait_ms": 183.59918,
+        "fills": 1548,
         "fills_by_seed": [
-          878,
-          1010,
-          926,
-          916,
-          967
+          1541,
+          1642,
+          1541,
+          1548,
+          1590
+        ],
+        "changes_by_seed": [
+          8402,
+          8503,
+          8124,
+          8247,
+          8039
         ]
       }
     },
@@ -63,30 +80,48 @@
       "previous_share": 0.22199821,
       "frozen": {
         "fallback": 0,
-        "spread_cents": 0.72207,
-        "depth_shares": 31.1504,
-        "wait_ms": 77.14707,
-        "fills": 860,
+        "changes": 8000,
+        "share": 0.16858638743455498,
+        "spread_cents": 0.81759,
+        "depth_shares": 29.63443,
+        "wait_ms": 78.15725,
+        "fills": 1404,
         "fills_by_seed": [
-          860,
-          847,
-          889,
-          853,
-          871
+          1449,
+          1386,
+          1404,
+          1303,
+          1418
+        ],
+        "changes_by_seed": [
+          8595,
+          7916,
+          8000,
+          7771,
+          8420
         ]
       },
       "rolling": {
         "fallback": 0,
-        "spread_cents": 0.97227,
-        "depth_shares": 35.22226,
-        "wait_ms": 88.0404,
-        "fills": 946,
+        "changes": 8049,
+        "share": 0.18970355007929732,
+        "spread_cents": 0.84686,
+        "depth_shares": 34.1915,
+        "wait_ms": 79.00216,
+        "fills": 1555,
         "fills_by_seed": [
-          953,
-          903,
-          946,
-          902,
-          987
+          1555,
+          1605,
+          1560,
+          1402,
+          1521
+        ],
+        "changes_by_seed": [
+          8197,
+          8543,
+          8049,
+          7813,
+          7875
         ]
       }
     },
@@ -99,30 +134,48 @@
       "previous_share": 0.19152514,
       "frozen": {
         "fallback": 0,
-        "spread_cents": 4.31137,
-        "depth_shares": 44.31492,
-        "wait_ms": 69.92205,
-        "fills": 848,
+        "changes": 8053,
+        "share": 0.17604688072274446,
+        "spread_cents": 4.14502,
+        "depth_shares": 41.72748,
+        "wait_ms": 67.18489,
+        "fills": 1382,
         "fills_by_seed": [
-          846,
-          848,
-          865,
-          765,
-          869
+          1442,
+          1426,
+          1363,
+          1362,
+          1382
+        ],
+        "changes_by_seed": [
+          8191,
+          8053,
+          7837,
+          8336,
+          7838
         ]
       },
       "rolling": {
         "fallback": 0,
-        "spread_cents": 3.65654,
-        "depth_shares": 39.18116,
-        "wait_ms": 65.69294,
-        "fills": 911,
+        "changes": 7979,
+        "share": 0.1800229328576889,
+        "spread_cents": 3.83099,
+        "depth_shares": 36.59705,
+        "wait_ms": 63.90759,
+        "fills": 1439,
         "fills_by_seed": [
-          859,
-          938,
-          893,
-          911,
-          911
+          1473,
+          1456,
+          1389,
+          1439,
+          1413
+        ],
+        "changes_by_seed": [
+          8474,
+          7979,
+          7801,
+          7989,
+          7849
         ]
       }
     },
@@ -135,30 +188,48 @@
       "previous_share": 0.22236463,
       "frozen": {
         "fallback": 0,
-        "spread_cents": 4.9596,
-        "depth_shares": 32.75188,
-        "wait_ms": 92.20921,
-        "fills": 845,
+        "changes": 8130,
+        "share": 0.17158671586715868,
+        "spread_cents": 4.79015,
+        "depth_shares": 30.49241,
+        "wait_ms": 85.46379,
+        "fills": 1400,
         "fills_by_seed": [
-          902,
-          850,
-          833,
-          793,
-          845
+          1422,
+          1467,
+          1395,
+          1318,
+          1400
+        ],
+        "changes_by_seed": [
+          8068,
+          8533,
+          8130,
+          7846,
+          8368
         ]
       },
       "rolling": {
         "fallback": 0,
-        "spread_cents": 4.56996,
-        "depth_shares": 30.00802,
-        "wait_ms": 87.43119,
-        "fills": 968,
+        "changes": 8347,
+        "share": 0.1905592372979886,
+        "spread_cents": 4.73122,
+        "depth_shares": 27.82518,
+        "wait_ms": 89.25908,
+        "fills": 1619,
         "fills_by_seed": [
-          971,
-          1001,
-          968,
-          957,
-          952
+          1571,
+          1635,
+          1615,
+          1639,
+          1619
+        ],
+        "changes_by_seed": [
+          8319,
+          8347,
+          8138,
+          8601,
+          8586
         ]
       }
     },
@@ -171,30 +242,48 @@
       "previous_share": 0.22731128,
       "frozen": {
         "fallback": 0,
-        "spread_cents": 4.25921,
-        "depth_shares": 27.61694,
-        "wait_ms": 40.95891,
-        "fills": 883,
+        "changes": 8324,
+        "share": 0.17733931947069942,
+        "spread_cents": 4.40118,
+        "depth_shares": 26.11767,
+        "wait_ms": 37.04065,
+        "fills": 1481,
         "fills_by_seed": [
-          883,
-          915,
-          904,
-          860,
-          847
+          1436,
+          1489,
+          1481,
+          1420,
+          1501
+        ],
+        "changes_by_seed": [
+          8324,
+          8216,
+          8156,
+          8471,
+          8464
         ]
       },
       "rolling": {
         "fallback": 0,
-        "spread_cents": 4.59809,
-        "depth_shares": 24.95361,
-        "wait_ms": 42.09701,
-        "fills": 1010,
+        "changes": 8175,
+        "share": 0.19495680597711884,
+        "spread_cents": 4.85568,
+        "depth_shares": 24.01444,
+        "wait_ms": 41.45188,
+        "fills": 1624,
         "fills_by_seed": [
-          927,
-          1068,
-          1010,
-          946,
-          1011
+          1553,
+          1702,
+          1534,
+          1670,
+          1624
+        ],
+        "changes_by_seed": [
+          8175,
+          8142,
+          8096,
+          8566,
+          8215
         ]
       }
     },
@@ -207,30 +296,48 @@
       "previous_share": 0.21455671,
       "frozen": {
         "fallback": 0,
-        "spread_cents": 7.97183,
-        "depth_shares": 59.41808,
-        "wait_ms": 115.68117,
-        "fills": 890,
+        "changes": 8167,
+        "share": 0.17335296282664703,
+        "spread_cents": 8.02683,
+        "depth_shares": 59.86317,
+        "wait_ms": 115.29029,
+        "fills": 1422,
         "fills_by_seed": [
-          878,
-          890,
-          897,
-          907,
-          863
+          1397,
+          1413,
+          1422,
+          1501,
+          1430
+        ],
+        "changes_by_seed": [
+          8167,
+          8151,
+          8024,
+          8848,
+          8192
         ]
       },
       "rolling": {
         "fallback": 0,
-        "spread_cents": 8.35893,
-        "depth_shares": 62.26511,
-        "wait_ms": 116.5339,
-        "fills": 921,
+        "changes": 8186,
+        "share": 0.18532086912582113,
+        "spread_cents": 8.19219,
+        "depth_shares": 64.8663,
+        "wait_ms": 114.62695,
+        "fills": 1547,
         "fills_by_seed": [
-          921,
-          999,
-          960,
-          888,
-          899
+          1547,
+          1616,
+          1408,
+          1467,
+          1585
+        ],
+        "changes_by_seed": [
+          8403,
+          8186,
+          7530,
+          7916,
+          8772
         ]
       }
     }

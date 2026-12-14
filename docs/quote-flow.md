@@ -86,15 +86,15 @@ produces a number but cannot generate orders.
 
 | Stock | Frozen generator | Updated odds | Previous share |
 | --- | ---: | ---: | ---: |
-| [AAPL](../results/aapl-calibration.json) | 6.43 pp | 4.82 pp | 3.63 pp |
-| [GOOG](../results/goog-calibration.json) | 6.88 pp | 5.50 pp | 4.18 pp |
+| [AAPL](../results/aapl-calibration.json) | 6.43 pp | 4.92 pp | 3.63 pp |
+| [GOOG](../results/goog-calibration.json) | 6.94 pp | 5.52 pp | 4.18 pp |
 
 Each of six afternoon blocks has equal weight. Take the median share
 over five paths in each block before computing absolute errors in
 percentage points. Count every change timestamped in the block, including
 the first. The last block ends at 15:59:50. The model missed the surge
-in that block on both stocks. AAPL reached 34.79% against 18.42% generated.
-GOOG reached 33.08% against 16.68%.
+in that block on both stocks. AAPL reached 34.79% against 18.53% generated.
+GOOG reached 33.08% against 16.54%.
 
 The [queue-reactive model](https://arxiv.org/pdf/1312.0563) motivates
 conditioning on the book before an event. [Cont, Kukanov and Stoikov](https://arxiv.org/pdf/1011.6402)
@@ -109,10 +109,16 @@ for a separate experiment. The odds adjustment is our own heuristic.
    legal change by one. Apply the same rule if the queue bands have no
    legal move and sampling falls back to spread alone. The frozen control
    keeps all weights at one.
-3. Restart each path from the same morning quote. Generate 5,000 changes
-   per block and seed, independent of the observed count or elapsed time.
-   Replay both variants through the engine. Across both stocks, 600,000
-   changes and 93,584 fills passed the checks above.
+3. Start with the last observed quote strictly before each block. Hold
+   it from the block boundary until the first change. Stop each path
+   before the next boundary, including the shorter 15:30–15:59:50 block.
+   Count time spent in the initial and final states. Only complete
+   intervals between changes enter the waiting-time comparison.
+4. Divide fills by changes separately for each seed before taking the
+   median. Counts vary by path. The engine verified 711,697 changes
+   and 117,964 fills across both stocks. The fixed-count experiment
+   above still starts from the first eligible morning quote, with its
+   clock reset to 09:30:10.
 
 This is an **online** comparison following inspection of the original
 one-day results. It measures execution share per change. The [BX study](bx.md)
@@ -120,11 +126,11 @@ measures executions per second of displayed liquidity. Neither statistic
 is a strategy's fill probability.
 
 Following [Vyetrenko et al.](https://arxiv.org/abs/1912.04941), check
-other distributions too. Mean block errors for GOOG rose from 8.03 to
-8.48 cents for spread, 43.29 to 44.86 shares for size and 178.76 to
-182.90 ms for waits. AAPL size error fell from 36.96 to 35.66 shares.
+other distributions too. On GOOG the mean spread error grew from
+7.88 to 8.25 cents and size error from 42.60 to 46.71 shares. Wait error
+fell from 182.28 to 174.41 ms. AAPL size error fell from 36.21 to 35.49 shares.
 The adjustment remains optional.
 
 ```sh
-python3 scripts/quote_flow.py "$m" "$b" --calibrate --events 5000
+python3 scripts/quote_flow.py "$m" "$b" --calibrate
 ```

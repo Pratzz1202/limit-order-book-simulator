@@ -89,6 +89,8 @@
       "train_bins": 1259,
       "test_bins": 1079,
       "intercept_cents": -0.802735,
+      "training_mean_cents": -0.762907,
+      "reduction_vs_training_mean": 0.278743,
       "cents_per_100_shares": 0.382451,
       "error_reduction": 0.279051
     },
@@ -96,6 +98,8 @@
       "train_bins": 1259,
       "test_bins": 1079,
       "intercept_cents": -0.495284,
+      "training_mean_cents": -0.762907,
+      "reduction_vs_training_mean": 0.146423,
       "cents_per_100_shares": 1.052073,
       "error_reduction": 0.146788
     },
@@ -103,6 +107,8 @@
       "train_bins": 1258,
       "test_bins": 1078,
       "intercept_cents": -0.647565,
+      "training_mean_cents": -0.651033,
+      "reduction_vs_training_mean": -0.004235,
       "cents_per_100_shares": -0.033337,
       "error_reduction": -0.003318
     }

@@ -88,18 +88,26 @@ class PathTest(unittest.TestCase):
 
     def test_half_hour_evaluation(self):
         def pair(t):
-            return [Quote(t, (103, 100), (2, 5)), Quote(t+1, (103, 100), (1, 5), True)]
+            return [Quote(t, (103, 100), (2, 5)), Quote(t+HALF_HOUR//5, (103, 100), (1, 5), True)]
 
         start = SPLIT - HALF_HOUR
-        train = [Quote(start-1, (103, 100), (1, 5))] + pair(start)
+        train = [Quote(start-HALF_HOUR//5, (103, 100), (1, 5))] + pair(start)
         test = [q for i in range(6) for q in pair(SPLIT + i * HALF_HOUR)]
         with TemporaryDirectory() as tmp, patch("quote_flow.SEEDS", (7,)):
             work = Path(tmp)
             (work / "data").mkdir()
-            result = calibrate(train, test, fit(train), ENGINE, work, 4)
+            result = calibrate(train, test, fit(train), ENGINE, work)
         self.assertEqual(len(result["blocks"]), 6)
         self.assertEqual(result["blocks"][-1]["end"], "15:59:50")
         self.assertEqual(result["mae_percentage_points"], dict(previous=0, frozen=0, rolling=0))
+
+    def test_block_cutoff_and_exposure(self):
+        q = Quote(SPLIT, (103, 100), (1, 5))
+        pool = fit([q, q._replace(time=SPLIT+2, sizes=(2, 5)), q._replace(time=SPLIT+4)])
+        path, _ = generate(pool, q, 10, 7, True, stop=SPLIT+6)
+        self.assertEqual([item.time - SPLIT for item in path], [0, 2, 4])
+        spread, depth, waits = distribution(path, SPLIT+6)
+        self.assertEqual((sum(spread.values()), sum(depth.values()), waits), (6, 12, {2: 1}))
 
     def test_distributions(self):
         a = Quote(START, (104, 100), (20, 10))
