@@ -29,8 +29,7 @@ individual reductions against the remaining displayed quantity.
 The last row is a subset of the preceding one. The 30 conflicts involve
 25 distinct executed orders. All have distinct arrival times from the
 oldest known order ahead. Processing executions with the same timestamp
-as a single batch would still leave 22 conflicts. All nine cases in
-the smaller tracking study below are included.
+as a single batch would still leave 22 conflicts. The all-join study below flags the same 25 distinct makers.
 
 A [May 2012 Nasdaq filing](https://www.sec.gov/files/rules/sro/nasdaq/2012/34-67024.pdf)
 describes orders whose displayed and ranked prices can differ. This
@@ -39,46 +38,57 @@ cannot establish an order's private ranking price or specific handling
 instructions. Treat the conflicts as limits of the display-only model,
 without inferring an exchange error.
 
-## Following one order per side
+## Following every join at the existing best price
 
-The [study](../scripts/queue_study.py) follows an actual new order when
-it joins an existing best price. It tracks one order per side at a time.
-Start with the displayed quantity immediately before entry. Orders added
-later at that price sit behind it under FIFO. Use their IDs to distinguish
-removals ahead from removals behind. Stop at the first visible fill,
-any cancellation of the tracked order, loss of visibility, a conflict
-with FIFO, or the end of the file.
+The [tracker](../scripts/queue_study.py) follows each new order joining a
+nonempty best level, including overlapping orders. It stops at the first
+visible fill, cancellation (including a partial cancellation), loss of
+visibility, FIFO conflict or end of the sample. The original one-at-a-time
+rule followed 12,579 orders and skipped arrivals during longer waits.
+Following every eligible join captures 32,029 on the same date.
 
-| Outcome | [AAPL](../results/aapl-queue.json) | [GOOG](../results/goog-queue.json) |
+| Terminal outcome | [AAPL](../results/aapl-queue.json) | [GOOG](../results/goog-queue.json) |
 | --- | ---: | ---: |
-| Orders followed | 8,482 | 4,097 |
-| First visible fill consistent with FIFO | 1,918 | 651 |
-| Partial or full cancellation first | 6,411 | 3,399 |
-| Price left the ten-level window | 144 | 46 |
-| Observed ID conflicted with FIFO | 9 | 0 |
-| Open at end | 0 | 1 |
+| First visible fill consistent with FIFO | 4,129 | 1,559 |
+| Partial or full cancellation first | 15,974 | 9,754 |
+| Price left the ten-level window | 406 | 167 |
+| Tracking stopped on a FIFO conflict | 28 | 9 |
+| Open at end | 1 | 2 |
+| **Orders followed** | **20,538** | **11,491** |
 
-These nine conflicts have row numbers and IDs in the AAPL tracking results.
-They remain in the all-execution analysis. They are excluded from
-estimates that require a FIFO queue position. Long waits block other
-entries on the same side, so these counts cannot estimate an arbitrary
-order's fill probability.
+The counts answer three different questions. A single execution can stop
+several tracked orders. One maker can also execute more than once. AAPL
+order 46741010 trades in three parts at rows 35,345–35,347. Across both
+stocks there are 37 stopped trackers, 30 conflicting execution rows in
+the independent audit and 25 distinct executed makers (20 AAPL, 5 GOOG).
+Do not count overlapping observations as independent trials.
 
-## How much does the cancellation assumption matter?
+## Where was the cancellation?
 
-[Erik Rigtorp](https://rigtorp.se/2013/06/08/estimating-order-queue-position.html)
-describes why the location of a cancellation matters. Hide other orders'
-IDs and maintain two estimates of shares ahead. The optimistic estimate
-subtracts every cancellation down to zero. The pessimistic one assigns
-cancellations behind the order first, limited by actual remaining size.
-Subtract visible executions at the price from both.
+Start with displayed shares already at the level. Subtract visible executions
+and estimate how much of each cancellation was ahead. Use the IDs of other
+orders only to check those estimates against observed removals. Orders
+added later join behind the tracked order under the FIFO assumption.
 
-- On 150 AAPL and 51 GOOG orders, the optimistic estimate implied a fill
-  before the tracked order actually traded, or before tracking ended.
-- On 61 AAPL and 25 GOOG first fills, the pessimistic estimate still
-  had enough shares ahead to absorb that execution.
+The optimistic bound removes shares ahead first and implied a premature
+fill on 430 AAPL and 180 GOOG joins. The pessimistic bound removes shares
+behind first and missed 243 AAPL and 111 GOOG first fills. Both counts
+exclude trackers stopped by a conflict. An estimated fill creates no trade.
 
-Neither estimate creates a trade in the historical record.
+For the [queue model](https://hft.readthedocs.io/en/latest/_modules/hftbacktest/models/queue.html),
+let F and B be estimated shares ahead and behind, excluding the tracked
+order. The fraction assigned behind is `p = w(B) / (w(B) + w(F))`.
+Remove `size × (1 − p)` from F and clip to the remaining shares. Compare
+linear, square root, square and log(1 + size) weights with the two bounds.
+This uses event-by-event reductions with known event type, so it does
+not apply directly to net changes between periodic snapshots.
+
+After each cancellation of another order at the level, score the absolute
+error in estimated shares ahead for each still-active tracker. This gives
+27,364 AAPL and 15,215 GOOG measurements. Long waits and busy levels
+receive more weight. The optimistic bound had the smallest mean error on
+both samples. See the [later BX comparison](bx-queue.md) for a separate
+test across dates.
 
 ## What happened after visible executions?
 
@@ -102,8 +112,8 @@ order are absent.
 [Moallemi and Yuan](https://moallemi.com/ciamac/papers/queue-value-2016.pdf)
 connect queue position to execution and adverse selection. In the
 tracked sample, ten-second first-fill markouts for 1–100 versus over
-100 shares ahead at entry were +0.714 versus −0.826 cents for AAPL
-and −0.386 versus −0.657 cents for GOOG. Queue size, market conditions
+100 shares ahead at entry were +0.419 versus −3.159 cents for AAPL
+and −0.047 versus −1.479 cents for GOOG. Queue size, market conditions
 and fill selection vary together. One day cannot establish causality.
 
 ## Reproduce

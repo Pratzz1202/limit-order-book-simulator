@@ -31,6 +31,20 @@ def session(orders):
 
 
 class BXTest(unittest.TestCase):
+    def test_replace_removes_before_rejoining(self):
+        from queue_study import Tracker
+
+        trackers = {name: Tracker() for name in ("AAPL", "GOOG")}
+        stream = session([add(1, 10, 100), add(2, 4, 100),
+                          message(b"U", START+1, struct.pack(">QQII", 1, 3, 2, 100)),
+                          message(b"E", START+2, struct.pack(">QIQ", 2, 4, 8)),
+                          message(b"D", START+3, struct.pack(">Q", 3))])
+        read_day(io.BytesIO(stream), trackers)
+        report = trackers["AAPL"].summary()
+        self.assertEqual(report["orders"], dict(tracked=2, fill=1, cancel=1, open_at_end=0))
+        self.assertEqual(report["observations"], 1)
+        self.assertEqual(report["mae_shares"]["linear"], 0)
+
     def test_best_before_each_update(self):
         orders = [
             add(1, 90, 100), add(2, 20, 100), add(3, 50, 99),
