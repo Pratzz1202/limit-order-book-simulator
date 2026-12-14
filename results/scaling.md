@@ -3,7 +3,10 @@
 The largest gains occurred when the engine could avoid a repeated search.
 Small successful fills sometimes took longer. The original and updated
 engines ran on the same Apple M3, macOS 26.4.1, Apple Clang 21, C++20
-and `-O3`. The baseline is [05e1fd0](https://github.com/Pratzz1202/limit-order-book-simulator/commit/05e1fd0a42dd2024aea9dfcc1c08a5dac7cbf079).
+and `-O3`. The baseline is
+[05e1fd0](https://github.com/Pratzz1202/limit-order-book-simulator/commit/05e1fd0a42dd2024aea9dfcc1c08a5dac7cbf079)
+and the updated revision is
+[3bfa8d4](https://github.com/Pratzz1202/limit-order-book-simulator/commit/3bfa8d487f805f983f9039eab392992c9f276f40).
 All workloads are synthetic and single-threaded.
 
 ## Closing a call auction
@@ -86,7 +89,9 @@ to continuous matching.
 [Raw scaling trials](scaling.csv) · [Raw mixed trials](mixed.csv) ·
 [Driver](../bench/scaling.cpp) · [Runner](../scripts/measure_scaling.py)
 
-Run from a checkout containing the baseline commit. The runner compiles
+Run from a checkout containing the baseline commit (`3bfa8d4` for the exact
+updated snapshot above; running at `HEAD` compares `05e1fd0` against `HEAD`).
+The runner compiles
 the same driver against both revisions. It alternates which version runs
 first and rotates the backend order for the scaling tests. Each number
 summarizes trial averages. No individual order percentile is inferred.
