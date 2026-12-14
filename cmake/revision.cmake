@@ -1,0 +1,16 @@
+set(sha unknown)
+if(EXISTS ".git")
+  execute_process(COMMAND git rev-parse --verify HEAD
+    OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+    RESULT_VARIABLE result)
+  if(result EQUAL 0 AND revision MATCHES "^[0-9a-f]+$")
+    set(sha "${revision}")
+  endif()
+endif()
+set(content "#define ORDERBOOK_BUILD_GIT_SHA \"${sha}\"\n")
+if(EXISTS "${OUTPUT}")
+  file(READ "${OUTPUT}" current)
+endif()
+if(NOT content STREQUAL current)
+  file(WRITE "${OUTPUT}" "${content}")
+endif()

@@ -25,3 +25,5 @@ __pycache__/
 .mpl/
 /data/*
 !/data/sample_orders.txt
+
+!/cmake/revision.cmake

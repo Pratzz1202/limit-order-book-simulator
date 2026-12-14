@@ -1,4 +1,5 @@
 #include "runtime/run_meta.h"
+#include "build_revision.h"
 
 #include <chrono>
 #include <ctime>
@@ -53,25 +54,45 @@ static std::string readFileTrim(const std::string& path) {
     return s;
 }
 
-static std::string gitCommitHash() {
-    const std::string gitHead = ".git/HEAD";
-    std::string head = readFileTrim(gitHead);
-    if (head.rfind("ref:", 0) == 0) {
-        std::string ref = head.substr(5);
-        while (!ref.empty() && ref.front() == ' ')
-            ref.erase(ref.begin());
-        std::string refPath = ".git/" + ref;
-        std::string hash = readFileTrim(refPath);
-        if (!hash.empty()) return hash;
+static std::filesystem::path findGitDir() {
+    std::error_code ec;
+    auto dir = std::filesystem::current_path(ec);
+    if (ec) return {};
+    while (!dir.empty()) {
+        auto candidate = dir / ".git";
+        if (std::filesystem::exists(candidate, ec)) {
+            if (std::filesystem::is_directory(candidate, ec)) return candidate;
+            // Handle worktrees/submodules where .git is a file containing "gitdir: <path>".
+            std::string line = readFileTrim(candidate.string());
+            if (line.rfind("gitdir:", 0) == 0) {
+                std::string p = line.substr(7);
+                while (!p.empty() && p.front() == ' ')
+                    p.erase(p.begin());
+                std::filesystem::path gp(p);
+                return gp.is_absolute() ? gp : (dir / gp);
+            }
+        }
+        auto parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
     }
+    return {};
+}
+
+static std::string gitCommitHash() {
+    const auto gitDir = findGitDir();
+    if (gitDir.empty()) return "unknown";
+    std::string head = readFileTrim((gitDir / "HEAD").string());
     if (head.rfind("ref:", 0) == 0) {
-        // Ref exists but the loose file does not: the ref is packed. Returning
-        // `head` here meant run_meta.json recorded the literal string
-        // "ref: refs/heads/main" in its git_commit field.
-        std::string ref = head.substr(5);
+        std::string ref = head.substr(4);
         while (!ref.empty() && ref.front() == ' ')
             ref.erase(ref.begin());
-        std::ifstream packed(".git/packed-refs");
+        auto common = gitDir;
+        const auto shared = readFileTrim((gitDir / "commondir").string());
+        if (!shared.empty()) common /= shared;
+        std::string hash = readFileTrim((common / ref).string());
+        if (!hash.empty()) return hash;
+        std::ifstream packed(common / "packed-refs");
         std::string line;
         while (std::getline(packed, line)) {
             if (line.empty() || line[0] == '#' || line[0] == '^') continue;
@@ -145,7 +166,8 @@ void writeRunMeta(const Args& args, const EngineConfig& cfg, const RiskConfig& r
     out << "  \"start_time\": \"" << startIso << "\",\n";
     out << "  \"end_time\": \"" << endIso << "\",\n";
     out << "  \"wall_seconds\": " << std::fixed << std::setprecision(6) << sum.wallSeconds << ",\n";
-    out << "  \"git_commit\": \"" << jsonEscape(gitCommitHash()) << "\",\n";
+    out << "  \"git_commit\": \"" << ORDERBOOK_BUILD_GIT_SHA << "\",\n";
+    out << "  \"runtime_git_commit\": \"" << jsonEscape(gitCommitHash()) << "\",\n";
     out << "  \"input_file\": \"" << jsonEscape(inputPath) << "\",\n";
     out << "  \"input_bytes\": " << bytes << ",\n";
     out << "  \"backend\": \""

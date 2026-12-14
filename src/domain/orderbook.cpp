@@ -551,7 +551,7 @@ OrderBook::ApplyResult OrderBook::addOrder(Order& o) {
             restOrder(sides, o);
         } else if (fills.qty > 0) {
             updateBestOnChange(sides);
-            repricePeggedOrders(sides);
+            if (!auctionMode_) repricePeggedOrders(sides);
         }
         emitQuote(o.timestamp);
         return executed(fills.qty, fills.notionalTicks, remaining, mayRest);
@@ -580,7 +580,7 @@ OrderBook::ApplyResult OrderBook::cancelOrder(int orderId, const std::string& ts
         if (levelEmpty(*lvl)) book.erase(px);
         store_.free(idx);
         updateBestOnChange(sides);
-        repricePeggedOrders(sides);
+        if (!auctionMode_) repricePeggedOrders(sides);
         emitQuote(ts);
         return accepted();
     });
@@ -643,7 +643,7 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
         } else {
             store_.free(idx);
             updateBestOnChange(sides);
-            repricePeggedOrders(sides);
+            if (!auctionMode_) repricePeggedOrders(sides);
         }
         emitQuote(ts);
         auto result = accepted();
@@ -849,9 +849,14 @@ std::optional<OrderBook::AuctionMatch> OrderBook::indicativeAuction() const {
 
 int64_t OrderBook::runAuction(const std::string& timestamp) {
     const auto indication = indicativeAuction();
-    if (!indication) return 0;
-    const Price bestPx = indication->priceTicks;
     return withSides([&](auto& sides) -> int64_t {
+        // An uncrossed book can still have new references after the auction.
+        if (!indication) {
+            repricePeggedOrders(sides);
+            emitQuote(timestamp);
+            return 0;
+        }
+        const Price bestPx = indication->priceTicks;
         auto& bids = bidsOf(sides);
         auto& asks = asksOf(sides);
         int64_t executedQty = 0;
@@ -1061,7 +1066,7 @@ template <typename Pair> void OrderBook::restOrder(Pair& sides, OrderIdx idx) {
     if (store_.expiry[idx] >= 0) addExpiryIndex(store_.id[idx], store_.expiry[idx]);
     if (store_.pegType[idx] != 0) peggedIds_.insert(store_.id[idx]);
     updateBestOnChange(sides);
-    repricePeggedOrders(sides);
+    if (!auctionMode_) repricePeggedOrders(sides);
 }
 
 template <typename Pair> void OrderBook::updateBestOnChange(Pair& sides) {
@@ -1141,8 +1146,36 @@ void OrderBook::refreshIceberg(LevelInfo& lvl, OrderIdx idx) {
 template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     if (pegging_ || peggedIds_.empty()) return;
     pegging_ = true;
+    // Freeze priority before moving anything. At a common destination, pegs
+    // join behind existing orders in their previous best-price/FIFO order.
+    const auto count = peggedIds_.size();
+    if (count > 1) {
+        pegPriority_.clear();
+        pegLevels_.clear();
+        pegPriority_.reserve(count);
+        pegLevels_.reserve(count);
+        // Visit only levels containing pegs, including when the other side
+        // has a deep book with no pegged orders.
+        for (int id : peggedIds_) {
+            const auto i = idIndex_.at(id);
+            const auto side = static_cast<OrderSide>(store_.side[i]);
+            const Price px = store_.price[i];
+            pegLevels_.emplace_back(side, side == OrderSide::BUY ? -px : px);
+        }
+        std::sort(pegLevels_.begin(), pegLevels_.end());
+        auto end = std::unique(pegLevels_.begin(), pegLevels_.end());
+        for (auto it = pegLevels_.begin(); it != end; ++it) {
+            auto [side, key] = *it;
+            const auto& book = side == OrderSide::BUY ? bidsOf(sides) : asksOf(sides);
+            const auto* level = book.find(side == OrderSide::BUY ? -key : key);
+            if (!level) throw std::logic_error("missing peg level");
+            for (auto i = level->head; i != kNoOrder; i = store_.next[i])
+                if (store_.pegType[i]) pegPriority_.push_back(store_.id[i]);
+        }
+    }
     std::vector<int> toErase;
-    for (int id : peggedIds_) {
+    for (size_t pos = 0; pos < count; ++pos) {
+        const int id = count == 1 ? *peggedIds_.begin() : pegPriority_.at(pos);
         auto it = idIndex_.find(id);
         if (it == idIndex_.end()) {
             toErase.push_back(id);
@@ -1157,10 +1190,31 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             continue;
         }
         auto maybePx = computePegPrice(side, peg, store_.pegOffset[idx]);
-        if (!maybePx) continue;
+        auto crossesOpposite = [&](Price px) {
+            if (side == OrderSide::BUY && bestAskPx_ != std::numeric_limits<Price>::max())
+                return px >= bestAskPx_;
+            if (side == OrderSide::SELL && bestBidPx_ != std::numeric_limits<Price>::min())
+                return px <= bestBidPx_;
+            return false;
+        };
+        if (!maybePx || !priceInRange(*maybePx)) {
+            // An unpriceable peg that now crosses the spread cannot stay on the book.
+            if (crossesOpposite(oldPx)) {
+                auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
+                if (auto* lvl = book.find(oldPx)) {
+                    levelRemove(*lvl, idx);
+                    if (levelEmpty(*lvl)) book.erase(oldPx);
+                }
+                idIndex_.erase(it);
+                removeExpiryIndex(id);
+                store_.free(idx);
+                toErase.push_back(id);
+                updateBestOnChange(sides);
+            }
+            continue;
+        }
         Price newPx = *maybePx;
         if (newPx == oldPx) continue;
-        if (!priceInRange(newPx)) continue;
 
         auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(oldPx);
@@ -1310,7 +1364,7 @@ void OrderBook::match(Pair& sides, Order& incoming, FillAccum& fills) {
         if (!canFullyFill(sides, SIDE, limit, incoming.quantity)) return;
     }
 
-    const uint32_t takerOwner = store_.internOwner(incoming.owner);
+    std::optional<uint32_t> takerOwner;
     auto& opp = (SIDE == OrderSide::BUY) ? asksOf(sides) : bidsOf(sides);
     auto crosses = [&](Price topPx) {
         if (incoming.type == OrderType::MARKET) return true;
@@ -1330,12 +1384,13 @@ void OrderBook::match(Pair& sides, Order& incoming, FillAccum& fills) {
             OrderIdx maker = lvl->head;
             int makerBefore = store_.qty[maker];
             int traded = std::min(incoming.quantity, store_.qty[maker]);
+            if (!takerOwner) takerOwner = store_.internOwner(incoming.owner);
             if constexpr (SIDE == OrderSide::BUY)
-                logTrade(incoming.timestamp, px, traded, incoming.id, store_.id[maker], takerOwner,
+                logTrade(incoming.timestamp, px, traded, incoming.id, store_.id[maker], *takerOwner,
                          store_.owner[maker]);
             else
                 logTrade(incoming.timestamp, px, traded, store_.id[maker], incoming.id,
-                         store_.owner[maker], takerOwner);
+                         store_.owner[maker], *takerOwner);
 
             incoming.quantity -= traded;
             store_.qty[maker] -= traded;

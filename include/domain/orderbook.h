@@ -361,6 +361,9 @@ private:
     // Auto id if feed doesn't provide one
     int64_t nextOrderId_{1};
     std::set<int> peggedIds_;
+    // Reused across repricing passes. Never part of the saved book state.
+    std::vector<std::pair<OrderSide, Price>> pegLevels_;
+    std::vector<int> pegPriority_;
 
     // Price tick scale (ticks per $1.0)
     int64_t tickScale_{100}; // e.g., cents

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -12,11 +13,14 @@ public:
     explicit SpscQueue(size_t capacity) { init(capacity); }
 
     void init(size_t capacity) {
-        if (capacity > ring_.max_size()) throw std::length_error("queue capacity too large");
+        constexpr size_t kMaxPow2 = (std::numeric_limits<size_t>::max() >> 1) + 1;
+        if (capacity > kMaxPow2 || capacity > ring_.max_size())
+            throw std::length_error("queue capacity too large");
         if (capacity < 2) capacity = 2;
-        capacity_ = nextPow2(capacity);
-        ring_.resize(capacity_);
-        mask_ = capacity_ - 1;
+        const size_t rounded = nextPow2(capacity);
+        if (rounded > ring_.max_size()) throw std::length_error("rounded queue capacity too large");
+        ring_.resize(rounded);
+        mask_ = rounded - 1;
         head_.store(0, std::memory_order_relaxed);
         tail_.store(0, std::memory_order_relaxed);
         closed_.store(false, std::memory_order_relaxed);
@@ -65,7 +69,6 @@ private:
     static constexpr size_t kCacheLine = 64;
 
     std::vector<T> ring_;
-    size_t capacity_{0};
     size_t mask_{0};
 
     alignas(kCacheLine) std::atomic<size_t> head_{0}; // producer writes

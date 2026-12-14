@@ -121,3 +121,15 @@ live orders.
 Quantities in CSV quotes, depth and the CLI summary use 64-bit totals.
 For the C++ query methods, pass `int64_t` output variables for full size.
 Legacy `int` output variables saturate at `INT32_MAX`.
+
+## Repricing and provenance
+
+A call auction freezes resting pegs until the close. Even when no orders
+cross, the close applies the current non-pegged references before the
+next trade. Orders that move join the tail of their new level. Simultaneous
+moves follow the previous book's best-price and FIFO order on each side,
+processing bids before asks. Numeric order IDs do not determine priority.
+
+In run metadata, `git_commit` identifies the source HEAD at build time
+and `runtime_git_commit` identifies the working directory's checkout.
+Either may be `unknown`. Neither identifies uncommitted edits.

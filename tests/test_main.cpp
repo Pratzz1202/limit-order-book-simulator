@@ -5,6 +5,7 @@
 #include "runtime/spsc_queue.h"
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -1199,6 +1200,89 @@ TEST_CASE(test_fractional_event_clock_and_whole_second_expiry) {
     REQUIRE(engine.processLine("09:30:01.000000000 MARKET SELL 1").filledQty == 0);
     REQUIRE(engine.stats().expiries == 1);
     REQUIRE(!parser.parseLine("09:30:00 LIMIT BUY 99 1 tif=GTD gtd=09:30:01.5", 4).ok);
+}
+
+TEST_CASE(test_spsc_queue_rejects_overflow_capacity) {
+    const size_t limit = std::vector<int>().max_size();
+    const size_t roundsPastLimit = limit - 1;
+    REQUIRE(roundsPastLimit > limit / 2 + 1);
+    for (size_t capacity : {std::numeric_limits<size_t>::max(), roundsPastLimit}) {
+        bool threw = false;
+        try {
+            SpscQueue<int> q(capacity);
+        } catch (const std::length_error& e) {
+            threw = true;
+            if (capacity == roundsPastLimit)
+                REQUIRE(std::string(e.what()) == "rounded queue capacity too large");
+        }
+        REQUIRE(threw);
+    }
+}
+
+TEST_CASE(test_auction_close_reprices_before_next_trade) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        EngineConfig cfg;
+        cfg.backend = backend;
+        cfg.ladderMinTicks = 9000;
+        cfg.ladderMaxTicks = 11000;
+        for (bool buy : {true, false}) {
+            MatchingEngine engine(cfg, {});
+            engine.setKeepTrades(true);
+            auto ack = [&](const char* line) {
+                REQUIRE(engine.processLine(line).status == EventStatus::ACK);
+            };
+            ack("09:30:00 LIMIT BUY 100 5 id=1");
+            ack("09:30:01 LIMIT SELL 104 5 id=2");
+            ack(buy ? "09:30:02 LIMIT BUY 0 3 id=9 peg=MID" : "09:30:02 LIMIT SELL 0 3 id=9 peg=MID");
+            ack(buy ? "09:30:03 LIMIT BUY 0 3 id=3 peg=MID" : "09:30:03 LIMIT SELL 0 3 id=3 peg=MID");
+            ack("09:30:04 AUCTION_OPEN");
+            ack(buy ? "09:30:05 CANCEL id=2" : "09:30:05 CANCEL id=1");
+            ack(buy ? "09:30:06 LIMIT SELL 108 5 id=4" : "09:30:06 LIMIT BUY 96 5 id=4");
+            auto restored = Checkpoint::load(Checkpoint::save(engine), cfg, {});
+            restored->processLine("09:30:07 AUCTION_CLOSE");
+            restored->processLine(buy ? "09:30:08 MARKET SELL 1 id=5" : "09:30:08 MARKET BUY 1 id=5");
+            ack("09:30:07 AUCTION_CLOSE");
+            auto* book = engine.findBook("DEFAULT");
+            REQUIRE(book && book->trades().empty());
+            double price;
+            int qty;
+            REQUIRE(buy ? book->bestBid(price, qty) : book->bestAsk(price, qty));
+            REQUIRE_EQ(price, buy ? 104.0 : 100.0);
+            REQUIRE_EQ(qty, 6);
+            ack(buy ? "09:30:08 MARKET SELL 1 id=5" : "09:30:08 MARKET BUY 1 id=5");
+            REQUIRE_EQ(book->trades().size(), size_t{1});
+            const auto& t = book->trades().front();
+            REQUIRE_EQ(t.priceTicks, buy ? 10400 : 10000);
+            REQUIRE_EQ(buy ? t.buyId : t.sellId, 9);
+            REQUIRE_EQ(t.quantity, 1);
+            REQUIRE(Checkpoint::save(*restored) == Checkpoint::save(engine));
+            ack("09:30:09 CANCEL id=3");
+            REQUIRE(buy ? book->bestBid(price, qty) : book->bestAsk(price, qty));
+            REQUIRE_EQ(qty, 2);
+            REQUIRE(book->checkInvariants());
+        }
+    }
+}
+
+TEST_CASE(test_crossing_auction_keeps_partially_filled_peg) {
+    MatchingEngine engine({}, {});
+    engine.setKeepTrades(true);
+    for (auto line : {"09:30:00 LIMIT BUY 100.00 5 id=1", "09:30:01 LIMIT SELL 102.00 5 id=2",
+                      "09:30:02 LIMIT BUY 0 3 id=3 peg=MID", "09:30:03 AUCTION_OPEN",
+                      "09:30:04 LIMIT SELL 99.00 2 id=4", "09:30:05 AUCTION_CLOSE"})
+        REQUIRE(engine.processLine(line).status == EventStatus::ACK);
+    auto* book = engine.findBook("DEFAULT");
+    REQUIRE(book && book->checkInvariants() && book->hasOrder(3));
+    REQUIRE_EQ(book->trades().size(), size_t{1});
+    const auto& t = book->trades().front();
+    REQUIRE_EQ(t.buyId, 3);
+    REQUIRE_EQ(t.sellId, 4);
+    REQUIRE_EQ(t.priceTicks, 10100);
+    REQUIRE_EQ(t.quantity, 2);
+    double price;
+    int qty;
+    REQUIRE(book->bestBid(price, qty));
+    REQUIRE_EQ(qty, 1);
 }
 
 int main() {
