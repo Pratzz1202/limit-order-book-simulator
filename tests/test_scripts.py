@@ -67,6 +67,48 @@ class ScriptsTest(unittest.TestCase):
                     [str(root / "trades.t0.csv"), str(root / "trades.t1.csv")], str(out)
                 )
 
+    def test_dotfile_keeps_parse_rejects_and_excludes_backups(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            feed = root / "orders"
+            feed.write_text("09:30:00 LIMIT BUY 100 1 id=1\nbad input\n"
+                            "09:30:01 LIMIT SELL 104 1 id=2\n")
+            subprocess.run([ENGINE, feed, "--threads", "2", "--io-mode", "sharded",
+                            "--events-csv", ".events"], cwd=root, check=True, capture_output=True)
+            for backup in (".t0.events.bak", ".t1.bak.events", ".events.t0", ".t1a.events"):
+                (root / backup).write_text("bogus\n")
+            files = merge_shards.find_shards(str(root / ".events"))
+            self.assertEqual(len(files), 3)
+            merged = root / "result"
+            self.assertTrue(merge_shards.merge_by_seq(files, merged))
+            rows = merged.read_text().splitlines()[1:]
+            self.assertEqual([row.split(",")[0] for row in rows], ["1", "2", "3"])
+            self.assertIn("PARSE,REJECT,MALFORMED", rows[1])
+
+    def test_bad_conversion_preserves_previous_output(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, out = root / "input.csv", root / "out.txt"
+            out.write_text("keep\n")
+            start = ("timestamp,type,order_id,side,qty,price,symbol,new_order_id,new_price,new_qty\n"
+                     "1,A,1,B,10,1000000,AAPL,,,\n2,A,2,B,10,1000000,AAPL,,,\n")
+            cmd = [sys.executable, SCRIPTS / "convert_itch_to_engine.py",
+                   "--input", source, "--out", out]
+            for row in ("3,E,1,,bad", "3,E,1,,", "3,X,1,,11", "3,A,3,S,10,NaN",
+                        "3,A,1,S,10,1000000", "3,U,1,,,,,2,1230000,10", "3,U,1,,,,,3,NaN,2",
+                        "3,U,1,,,,,3,1040000,bad", "3,A,3,S,4,1000000.001"):
+                source.write_text(start + row + "\n")
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 2, row)
+                self.assertIn("input.csv:4:", res.stderr)
+                self.assertEqual(out.read_text(), "keep\n")
+            for option in (["--px-scale", "NaN"], ["--px-scale", "bad"], ["--decimals", "-1"]):
+                res = subprocess.run(cmd + option, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 2)
+                self.assertNotIn("Traceback", res.stderr)
+            self.assertEqual(set(root.iterdir()), {source, out})
+
     def test_run_config_and_itch_conversion(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -74,7 +116,7 @@ class ScriptsTest(unittest.TestCase):
             itch_csv.write_text(
                 "timestamp,type,order_id,side,price,qty,symbol,new_order_id,new_price,new_qty,owner\n"
                 "34200000000000,A,1,B,1000500,10,AAPL,,,,MM1\n"
-                "34201000000000,A,2,S,1000500,4,AAPL,,,,MM2\n"
+                "34201000000000,A,2,S,1001500,4,AAPL,,,,MM2\n"
                 "34202000000000,E,1,,1000500,3,AAPL,,,,\n"
                 "34203000000000,U,1,,,5,AAPL,3,1001000,5,\n"
                 "34204000000000,D,3,,,0,AAPL,,,,\n"
@@ -128,6 +170,7 @@ class ScriptsTest(unittest.TestCase):
             self.assertTrue((root / "quotes.csv").is_file())
             meta = json.loads((root / "meta.json").read_text())
             self.assertEqual(meta["parse_rejects"], 0)
+            self.assertNotIn(",REJECT,", (root / "events.csv").read_text())
 
     def test_check_layering_and_plot_spread_guard(self):
         self.assertEqual(check_layering.layer_of("src/main.cpp"), "runtime")
@@ -142,6 +185,11 @@ class ScriptsTest(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 1)
                 self.assertIn("missing 'spread' column", res.stderr)
+                q.write_text("symbol,spread\nMSFT,0.01\nAAPL,inf\n")
+                res = subprocess.run(res.args + ["--symbol", "AAPL"], capture_output=True, text=True)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("no finite spreads", res.stderr)
+                self.assertFalse((Path(tmp) / "p.png").exists())
 
 
 if __name__ == "__main__":

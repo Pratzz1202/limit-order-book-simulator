@@ -2,12 +2,13 @@
 
 import glob
 import math
+import re
 import os
 import tempfile
 
 __all__ = [
     "init_matplotlib_cache",
-    "sharded_patterns",
+    "shard_files",
     "find_latency_files",
     "iter_latency_values",
     "LatencyDigest",
@@ -25,20 +26,26 @@ def init_matplotlib_cache():
         "MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "lob-mpl-cache")
     )
 
-def _add_suffix(path, suffix):
+def _parts(path):
+    # The C++ writer treats a leading dot as the start of the extension.
     dot = path.rfind(".")
-    slash = max(path.rfind("/"), path.rfind("\\"))
-    if dot != -1 and (slash == -1 or dot > slash):
-        return path[:dot] + suffix + path[dot:]
-    return path + suffix
+    if dot > max(path.rfind("/"), path.rfind("\\")):
+        return path[:dot], path[dot:]
+    return path, ""
 
-def sharded_patterns(path):
-    """Glob patterns matching per-thread shards of `path`."""
-    patterns = [path + ".t*"]
-    suffixed = _add_suffix(path, ".t*")
-    if suffixed not in patterns:
-        patterns.append(suffixed)
-    return patterns
+
+def _add_suffix(path, suffix):
+    stem, extension = _parts(path)
+    return stem + suffix + extension
+
+
+def shard_files(path):
+    """Match only the output name produced by the engine for a numeric worker."""
+    stem, extension = _parts(path)
+    pattern = glob.escape(stem) + ".t*" + glob.escape(extension)
+    exact = re.compile(re.escape(stem) + r"\.t[0-9]+" + re.escape(extension))
+    return sorted(f for f in glob.iglob(pattern) if exact.fullmatch(f) and os.path.isfile(f))
+
 
 def find_latency_files(path, threads=None):
     if threads is not None:
@@ -49,10 +56,7 @@ def find_latency_files(path, threads=None):
 
     if os.path.exists(path):
         return [path]
-    files = []
-    for pat in sharded_patterns(path):
-        files.extend(glob.glob(pat))
-    return sorted(set(files))
+    return shard_files(path)
 
 def iter_latency_values(paths):
     """Yield latency values from `paths` one at a time (never materialised)."""

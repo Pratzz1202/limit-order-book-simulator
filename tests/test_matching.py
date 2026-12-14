@@ -142,6 +142,7 @@ def run_extended_features(engine, work):
     feed = work / "extended.txt"
     feed.write_text("\n".join([
         "09:30:00 LIMIT SELL 100.00 10 id=1 peak=4 owner=S1",
+        "09:30:00 LIMIT BUY 100.00 1 id=10 owner=S1",
         "09:30:01 LIMIT BUY 98.00 5 id=2 tif=DAY owner=B1",
         "09:30:02 LIMIT BUY 0 4 id=3 peg=PRIMARY",
         "09:30:03 LIMIT BUY 0 4 id=4 peg=MID",
@@ -162,6 +163,23 @@ def run_extended_features(engine, work):
         if backend == "ladder":
             cmd.append("--ladder-auto")
         subprocess.run(cmd, cwd=cwd, stdout=subprocess.DEVNULL, check=True, timeout=30)
+        def rows(name):
+            with (cwd / "data" / name).open(newline="") as stream:
+                return list(csv.DictReader(stream))
+
+        rejects = [(r["order_id"], r["reason"]) for r in rows("events.csv") if r["status"] == "REJECT"]
+        expiries = [r["order_id"] for r in rows("events.csv") if r["event"] == "EXPIRE"]
+        if rejects != [("10", "SELF_TRADE")] or expiries != ["6", "2"]:
+            raise AssertionError((backend, rejects, expiries))
+        quotes = rows("quotes.csv")
+        if [(q["seq"], q["best_ask"], q["ask_qty"]) for q in quotes[:2]] != [
+                ("1", "100.00", "4"), ("3", "100.00", "4")]:
+            raise AssertionError("self-trade rejection changed the resting ask")
+        trades = [(r["price"], int(r["qty"]), int(r["buy_id"]), int(r["sell_id"]))
+                  for r in rows("trades.csv")]
+        if trades != [("100.00", 4, 5, 1), ("100.00", 3, 5, 1), ("101.00", 4, 7, 8),
+                      ("101.00", 1, 7, 1), ("101.00", 1, 7, 1), ("99.00", 2, 4, 9)]:
+            raise AssertionError((backend, trades))
         for name in ("trades.csv", "quotes.csv", "events.csv"):
             content = (cwd / "data" / name).read_bytes()
             if name not in baseline:

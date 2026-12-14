@@ -39,6 +39,7 @@ def run(engine, generator, work, events=50000):
                          "--async-io-capacity", "16"])
         elif mode == "sharded_single_io":
             args.extend(["--threads", "4", "--io-mode", "single", "--queue-capacity", "4",
+                         "--async-io", "--async-io-capacity", "2",
                          "--queue-policy", "throttle", "--queue-backoff-us", "1"])
         else:
             args.extend(["--backend", mode])

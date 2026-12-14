@@ -2,27 +2,20 @@ import argparse
 import csv
 import heapq
 import os
-import re
 import shutil
 import sys
 import tempfile
 
-from lobtools import sharded_patterns
+from lobtools import _add_suffix, shard_files
 
-SHARD_RE = re.compile(r"\.t\d+(?:\.[^/\\]+)?$")
 
 def find_shards(path):
-    import glob as _glob
-    files = []
-    for pat in sharded_patterns(path):
-        for match in _glob.glob(pat):
-            if SHARD_RE.search(match):
-                files.append(match)
-    stem, suffix = os.path.splitext(path)
-    parse_path = stem + ".parse" + suffix
+    files = shard_files(path)
+    parse_path = _add_suffix(path, ".parse")
     if files and os.path.isfile(parse_path):
         files.append(parse_path)
-    return sorted(set(files))
+    return files
+
 
 def parse_seq(row):
     if not row:
