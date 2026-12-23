@@ -1362,14 +1362,14 @@ TEST_CASE(test_spsc_queue_multithreaded_wraparound_stress) {
 
 TEST_CASE(test_sharded_runner_distinct_symbols_under_drop_on_overload) {
     std::ostringstream feed;
-    constexpr size_t kSymbols = 500;
+    constexpr size_t kSymbols = 10000;
     for (size_t i = 0; i < kSymbols; ++i) {
         feed << "A,09:30:00," << (i + 1) << ",BUY,100.00,10,GTC,SYM" << i << "\n";
     }
     std::istringstream in(feed.str());
     Args args;
-    args.threads = 2;
-    args.queueCapacity = 4;
+    args.threads = 1;
+    args.queueCapacity = 2;
     args.queuePolicy = "drop";
     args.tradesCsv.clear();
     args.quotesCsv.clear();
@@ -1380,6 +1380,8 @@ TEST_CASE(test_sharded_runner_distinct_symbols_under_drop_on_overload) {
     RunSummary summary;
     const int rc = runSharded(in, args, cfg, risk, {}, false, -1, false, &summary);
     REQUIRE_EQ(rc, 0);
+    REQUIRE(summary.dropped > 0);
+    REQUIRE_EQ(summary.stats.addAck + summary.dropped, kSymbols);
     REQUIRE_EQ(summary.distinctSymbols, kSymbols);
 }
 
