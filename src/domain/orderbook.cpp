@@ -603,9 +603,12 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
         auto* lvl = fromBook.find(oldPx);
         if (!lvl) return rejected(RejectReason::UNKNOWN_ID);
 
-        // A reduction retains time priority. An increase or price change rejoins the tail.
+        // A same-price reduction retains time priority (including for pegged orders,
+        // which keep their peg specification). A same-price quantity increase loses
+        // time priority but still preserves peg semantics; changing price explicitly
+        // converts a pegged order to a static limit at newPxTicks.
         const int total = store_.qty[idx] + store_.hidden[idx];
-        if (newPxTicks == oldPx && newQty <= total && store_.pegType[idx] == 0) {
+        if (newPxTicks == oldPx && newQty <= total) {
             const int displayed = std::min(newQty, store_.qty[idx]);
             lvl->displayed -= store_.qty[idx] - displayed;
             adjustReserve(idx, (newQty - displayed) - store_.hidden[idx]);
@@ -616,6 +619,11 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
             return accepted();
         }
 
+        const PegType keepPeg = (newPxTicks == oldPx)
+                                    ? static_cast<PegType>(store_.pegType[idx])
+                                    : PegType::NONE;
+        const int keepPegOffset = (keepPeg != PegType::NONE) ? store_.pegOffset[idx] : 0;
+
         idIndex_.erase(itIdx);
         levelRemove(*lvl, idx);
         removeExpiryIndex(orderId);
@@ -623,7 +631,8 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
         if (store_.pegType[idx] != 0) peggedIds_.erase(orderId);
 
         Order incoming(orderId, ts, side, OrderType::LIMIT, TimeInForce::GTC, newPxTicks, newQty,
-                       store_.ownerName(store_.owner[idx]), store_.expiry[idx], store_.peak[idx]);
+                       store_.ownerName(store_.owner[idx]), store_.expiry[idx], store_.peak[idx],
+                       keepPeg, keepPegOffset);
         FillAccum fills;
         if (!auctionMode_) {
             if (side == OrderSide::BUY)
@@ -1173,7 +1182,54 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
                 if (store_.pegType[i]) pegPriority_.push_back(store_.id[i]);
         }
     }
+
+    // Snapshot non-pegged references once for the entire pass so moving pegs
+    // on one side cannot clamp or trap pegs on the opposite side against stale
+    // pre-pass peg prices.
+    auto findRef = [&](const auto& book) -> std::optional<Price> {
+        std::optional<Price> result;
+        book.forEachLevel([&](Price price, const LevelInfo& level) {
+            for (auto i = level.head; i != kNoOrder; i = store_.next[i]) {
+                if (store_.pegType[i] == 0) {
+                    result = price;
+                    return false;
+                }
+            }
+            return true;
+        });
+        return result;
+    };
+    const std::optional<Price> refBid = findRef(bidsOf(sides));
+    const std::optional<Price> refAsk = findRef(asksOf(sides));
+
+    auto rawTarget = [&](OrderSide side, PegType peg, int offsetTicks) -> std::optional<Price> {
+        if (peg == PegType::NONE) return std::nullopt;
+        const auto& same = (side == OrderSide::BUY) ? refBid : refAsk;
+        const auto& other = (side == OrderSide::BUY) ? refAsk : refBid;
+        if (!same) return std::nullopt;
+        Price ref = *same;
+        if (peg == PegType::MID) {
+            if (!other) return std::nullopt;
+            ref = (*same + *other) / 2;
+        }
+        Price px = ref + static_cast<Price>(offsetTicks);
+        if (side == OrderSide::BUY && refAsk && px >= *refAsk) px = *refAsk - 1;
+        if (side == OrderSide::SELL && refBid && px <= *refBid) px = *refBid + 1;
+        if (px <= 0 || px > std::numeric_limits<Price>::max() / 2) return std::nullopt;
+        return px;
+    };
+
+    struct PendingMove {
+        int id;
+        OrderIdx idx;
+        OrderSide side;
+        Price targetPx;
+    };
+    std::vector<PendingMove> pendingMoves;
+    std::vector<int> unpriceable;
     std::vector<int> toErase;
+
+    // Phase 1: unlink all pegs whose reference target differs from their old price.
     for (size_t pos = 0; pos < count; ++pos) {
         const int id = count == 1 ? *peggedIds_.begin() : pegPriority_.at(pos);
         auto it = idIndex_.find(id);
@@ -1184,48 +1240,81 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         const auto idx = it->second;
         const auto side = static_cast<OrderSide>(store_.side[idx]);
         const Price oldPx = store_.price[idx];
-        PegType peg = static_cast<PegType>(store_.pegType[idx]);
+        const PegType peg = static_cast<PegType>(store_.pegType[idx]);
         if (peg == PegType::NONE) {
             toErase.push_back(id);
             continue;
         }
-        auto maybePx = computePegPrice(side, peg, store_.pegOffset[idx]);
-        auto crossesOpposite = [&](Price px) {
-            if (side == OrderSide::BUY && bestAskPx_ != std::numeric_limits<Price>::max())
-                return px >= bestAskPx_;
-            if (side == OrderSide::SELL && bestBidPx_ != std::numeric_limits<Price>::min())
-                return px <= bestBidPx_;
-            return false;
-        };
+        auto maybePx = rawTarget(side, peg, store_.pegOffset[idx]);
         if (!maybePx || !priceInRange(*maybePx)) {
-            // An unpriceable peg that now crosses the spread cannot stay on the book.
-            if (crossesOpposite(oldPx)) {
-                auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
-                if (auto* lvl = book.find(oldPx)) {
-                    levelRemove(*lvl, idx);
-                    if (levelEmpty(*lvl)) book.erase(oldPx);
-                }
-                idIndex_.erase(it);
-                removeExpiryIndex(id);
-                store_.free(idx);
-                toErase.push_back(id);
-                updateBestOnChange(sides);
-            }
+            unpriceable.push_back(id);
             continue;
         }
-        Price newPx = *maybePx;
-        if (newPx == oldPx) continue;
+        if (*maybePx == oldPx) continue;
 
         auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(oldPx);
         if (!lvl) continue;
         levelRemove(*lvl, idx);
         if (levelEmpty(*lvl)) book.erase(oldPx);
-        store_.price[idx] = newPx;
+        pendingMoves.push_back({id, idx, side, *maybePx});
+    }
+    updateBestOnChange(sides);
+
+    // Phase 2: re-insert moved pegs in priority order, clamping against live
+    // opposite touch so simultaneous bid/ask pegs never cross the book.
+    for (const auto& m : pendingMoves) {
+        Price newPx = m.targetPx;
+        if (m.side == OrderSide::BUY && bestAskPx_ != std::numeric_limits<Price>::max() &&
+            newPx >= bestAskPx_) {
+            newPx = bestAskPx_ - 1;
+        } else if (m.side == OrderSide::SELL && bestBidPx_ != std::numeric_limits<Price>::min() &&
+                   newPx <= bestBidPx_) {
+            newPx = bestBidPx_ + 1;
+        }
+        if (!priceInRange(newPx)) {
+            idIndex_.erase(m.id);
+            removeExpiryIndex(m.id);
+            store_.free(m.idx);
+            toErase.push_back(m.id);
+            continue;
+        }
+        store_.price[m.idx] = newPx;
+        auto& book = (m.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto& newLvl = book.getOrCreate(newPx);
-        levelPushBack(newLvl, idx);
+        levelPushBack(newLvl, m.idx);
         updateBestOnChange(sides);
     }
+
+    // Phase 3: evict any unpriceable peg that now crosses the final opposite touch.
+    for (int id : unpriceable) {
+        auto it = idIndex_.find(id);
+        if (it == idIndex_.end()) {
+            toErase.push_back(id);
+            continue;
+        }
+        const auto idx = it->second;
+        const auto side = static_cast<OrderSide>(store_.side[idx]);
+        const Price oldPx = store_.price[idx];
+        const bool crosses =
+            (side == OrderSide::BUY && bestAskPx_ != std::numeric_limits<Price>::max() &&
+             oldPx >= bestAskPx_) ||
+            (side == OrderSide::SELL && bestBidPx_ != std::numeric_limits<Price>::min() &&
+             oldPx <= bestBidPx_);
+        if (crosses) {
+            auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
+            if (auto* lvl = book.find(oldPx)) {
+                levelRemove(*lvl, idx);
+                if (levelEmpty(*lvl)) book.erase(oldPx);
+            }
+            idIndex_.erase(it);
+            removeExpiryIndex(id);
+            store_.free(idx);
+            toErase.push_back(id);
+            updateBestOnChange(sides);
+        }
+    }
+
     for (int id : toErase)
         peggedIds_.erase(id);
     updateBestOnChange(sides);

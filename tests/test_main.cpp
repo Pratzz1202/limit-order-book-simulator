@@ -1285,6 +1285,95 @@ TEST_CASE(test_crossing_auction_keeps_partially_filled_peg) {
     REQUIRE_EQ(qty, 1);
 }
 
+TEST_CASE(test_modify_pegged_order_same_price_preserves_peg_and_price_change_detaches) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9000, 11000);
+        Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+        Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10400, 10);
+        REQUIRE(book.addOrder(bid).ok());
+        REQUIRE(book.addOrder(ask).ok());
+
+        // Mid peg sits at 10200.
+        Order peg(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 10, "", -1, 0,
+                  PegType::MID, 0);
+        REQUIRE(book.addOrder(peg).ok());
+
+        // Same-price qty reduction must retain peg tracking.
+        REQUIRE(book.modifyOrder(3, 10200, 6, "09:30:02").ok());
+        // Same-price qty increase must also retain peg tracking.
+        REQUIRE(book.modifyOrder(3, 10200, 12, "09:30:03").ok());
+
+        // Move the non-pegged ask to 10800 -> mid becomes 10400; peg 3 must follow.
+        REQUIRE(book.modifyOrder(2, 10800, 10, "09:30:04").ok());
+        double b = 0;
+        int bq = 0;
+        REQUIRE(book.bestBid(b, bq));
+        REQUIRE_EQ(b, 104.0);
+        REQUIRE_EQ(bq, 12);
+        REQUIRE(book.checkInvariants());
+
+        // Explicitly changing price detaches the peg to a static limit at 10300.
+        REQUIRE(book.modifyOrder(3, 10300, 12, "09:30:05").ok());
+        REQUIRE(book.modifyOrder(2, 11000, 10, "09:30:06").ok());
+        REQUIRE(book.bestBid(b, bq));
+        REQUIRE_EQ(b, 103.0);
+        REQUIRE_EQ(bq, 12);
+        REQUIRE(book.checkInvariants());
+    }
+}
+
+TEST_CASE(test_two_sided_pegs_reprice_without_stale_opposite_clamp) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9000, 11000);
+        Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+        Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10400, 10);
+        REQUIRE(book.addOrder(bid).ok());
+        REQUIRE(book.addOrder(ask).ok());
+
+        // Buy MID sits at 10200; Sell MID clamps above it at 10201.
+        Order buyPeg(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1, 0,
+                     PegType::MID, 0);
+        Order sellPeg(4, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1,
+                      0, PegType::MID, 0);
+        REQUIRE(book.addOrder(buyPeg).ok());
+        REQUIRE(book.addOrder(sellPeg).ok());
+
+        // Move non-pegged ask up to 10800 -> true midpoint is 10400.
+        // Previously, buyPeg ran first and clamped against stale sellPeg at 10201,
+        // trapping buyPeg at 10200 while sellPeg moved to 10400.
+        REQUIRE(book.modifyOrder(2, 10800, 10, "09:30:03").ok());
+        double b = 0, a = 0;
+        int bq = 0, aq = 0;
+        REQUIRE(book.bestBidAsk(b, bq, a, aq));
+        REQUIRE_EQ(b, 104.0);
+        REQUIRE_EQ(bq, 5);
+        REQUIRE_EQ(a, 104.01);
+        REQUIRE_EQ(aq, 5);
+        REQUIRE(book.checkInvariants());
+    }
+}
+
+TEST_CASE(test_checkpoint_save_works_when_driven_via_process_event) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    MatchingEngine engine(cfg, risk);
+    EventParser parser(cfg.tickScale);
+    for (uint64_t seq = 1; seq <= 2; ++seq) {
+        const char* line = (seq == 1) ? "09:30:00 LIMIT BUY 100.00 10 id=1"
+                                      : "09:30:01 LIMIT SELL 101.00 5 id=2";
+        auto parsed = parser.parseLine(line, seq, cfg.defaultSymbol);
+        REQUIRE(parsed.ok);
+        REQUIRE(engine.processEvent(parsed.event).status == EventStatus::ACK);
+    }
+    const std::string image = Checkpoint::save(engine);
+    auto restored = Checkpoint::load(image, cfg, risk);
+    REQUIRE(restored != nullptr);
+    REQUIRE_EQ(restored->stats().totalEvents, 2u);
+    REQUIRE(restored->findBook("DEFAULT") != nullptr);
+    REQUIRE(restored->findBook("DEFAULT")->hasOrder(1));
+    REQUIRE(restored->findBook("DEFAULT")->hasOrder(2));
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;
