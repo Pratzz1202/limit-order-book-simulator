@@ -273,12 +273,10 @@ int main(int argc, char* argv[]) try {
         } else {
             Price pxTicks = op.pxTicks;
             if (op.aggressive) {
-                double bestPx = 0.0;
-                int64_t bestQty = 0;
                 if (op.side == OrderSide::BUY) {
-                    if (book.bestAsk(bestPx, bestQty)) pxTicks = toTicks(bestPx);
+                    if (book.hasBestAsk()) pxTicks = book.bestAskTicks();
                 } else {
-                    if (book.bestBid(bestPx, bestQty)) pxTicks = toTicks(bestPx);
+                    if (book.hasBestBid()) pxTicks = book.bestBidTicks();
                 }
             }
             Order o(nextId++, "", op.side, OrderType::LIMIT, TimeInForce::GTC, pxTicks, op.qty);
