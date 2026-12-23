@@ -109,10 +109,11 @@ public:
     };
     const BookStats& stats() const { return stats_; }
 
-private:
-    friend class Checkpoint;
     using OrderIdx = int32_t;
     static constexpr OrderIdx kNoOrder = -1;
+
+private:
+    friend class Checkpoint;
 
     struct LevelInfo {
         OrderIdx head{kNoOrder};
@@ -328,6 +329,7 @@ private:
     OrderStore store_;
     SideVariant sides_;
 
+public:
     // Open-addressed hash table mapping positive order IDs to OrderStore indices.
     // Uses key == 0 as the empty sentinel (resting IDs are strictly positive) and
     // backward-shift deletion so steady-state cancel/add loops never accumulate
@@ -335,6 +337,7 @@ private:
     class FlatOrderIdMap {
     public:
         size_t size() const noexcept { return size_; }
+        size_t capacity() const noexcept { return slots_.size(); }
         bool empty() const noexcept { return size_ == 0; }
 
         void reserve(size_t expected) {
@@ -454,6 +457,7 @@ private:
         uint32_t shift_{64};
     };
 
+private:
     FlatOrderIdMap idIndex_;
 
     // Only levels with hidden quantity require a reserve entry. A dense ladder
