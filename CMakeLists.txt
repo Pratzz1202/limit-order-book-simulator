@@ -141,6 +141,9 @@ if(ORDERBOOK_BUILD_TOOLS)
 
   add_executable(orderbook_gen tools/gen_synth_fast.cpp)
   target_link_libraries(orderbook_gen PRIVATE orderbook_flags)
+
+  add_executable(itch_replay tools/itch_replay.cpp)
+  target_link_libraries(itch_replay PRIVATE orderbook_core orderbook_flags)
 endif()
 
 if(ORDERBOOK_BUILD_TESTS)
@@ -178,6 +181,9 @@ if(ORDERBOOK_BUILD_TESTS)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scripts.py
                 $<TARGET_FILE:orderbook_simulator>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+      add_test(NAME itch_replay
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_itch_replay.py
+                $<TARGET_FILE:itch_replay>)
     endif()
   endif()
 endif()
@@ -190,7 +196,7 @@ install(TARGETS orderbook_core EXPORT OrderbookTargets
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS orderbook_simulator RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(ORDERBOOK_BUILD_TOOLS)
-  install(TARGETS orderbook_recover lobster_depth auction_study orderbook_gen
+  install(TARGETS orderbook_recover lobster_depth auction_study orderbook_gen itch_replay
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/orderbook_simulator)

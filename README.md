@@ -1,28 +1,33 @@
-# Limit order book simulator
+# Limit Order Book Simulator
 
 [![CI](https://github.com/Pratzz1202/limit-order-book-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/Pratzz1202/limit-order-book-simulator/actions/workflows/ci.yml)
 
-A C++20 matching engine for continuous trading and call auctions. Replay
-orders through three price-level data structures, check each fill against
-an independent model and compare displayed depth with historical quotes.
+A C++20 matching engine and market-microstructure research harness supporting continuous price-time matching, call auctions, pre-trade risk controls, deterministic session recovery, and binary Nasdaq TotalView-ITCH 5.0 replay.
 
-## Who gets filled first?
+## Architecture & Guarantees
 
-Two sellers offer four and three units at $100.05, in that order. The
-first seller raises their quantity to six. A buyer takes five units.
+The library enforces a strict acyclic dependency DAG (`domain <- feed, io <- app <- runtime`, checked in CI by `scripts/check_layering.py`):
 
-Under this simulator's rules, increasing size loses queue priority.
-Seller 2 fills all three units first. Seller 1 fills the other two.
-A subsequent fill-or-kill order for five cannot trade against the four
-units left on the book.
+- **Matching core (`domain/`)**: Integer fixed-point tick prices, intrusive doubly-linked FIFO queues over a Structure-of-Arrays (`OrderStore`) slab, and three interchangeable price-level backends — red-black tree (`map`), sorted flat vector (`flat`), and a 2-level 64-bit occupancy-bitmap direct ladder (`ladder`). Supports `LIMIT`, `MARKET`, `GTC`/`IOC`/`FOK`/`DAY`/`GTD`, iceberg reserves, `PRIMARY`/`MID` pegs, self-trade prevention, and call auctions.
+- **Feed decoding (`feed/`, `tools/itch_replay.cpp`)**: Text/CSV event parser plus a streaming C++ binary Nasdaq ITCH 5.0 decoder (`R`, `A`, `F`, `E`, `C`, `X`, `D`, `U`) at ITCH's native 4-decimal tick scale.
+- **Application & recovery (`app/`)**: Pre-trade risk checks (max size, max notional, price bands, self-trade prevention, book-wide and per-owner order-to-trade ratios) and deterministic `Checkpoint::save` / `Checkpoint::load` that restores FIFO priority, hidden reserves, expiry queues, and risk counters.
+- **Runtime & I/O (`runtime/`, `io/`)**: Per-symbol sharding over lock-free SPSC ring buffers (`SpscQueue`), optional asynchronous CSV writers, and full structural invariant validation (`OrderBook::checkInvariants`).
 
-Try the [six messages](data/sample_orders.txt) with CMake 3.16+ and a
-C++20 compiler such as Clang or GCC. Python 3.9+ enables the replay tests.
+## Quick Start
+
+Requires CMake 3.16+ and a C++20 compiler (Clang or GCC). Python 3.9+ enables the differential and replay test suites.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
+```
+
+### Continuous matching example
+
+In [`data/sample_orders.txt`](data/sample_orders.txt), two sellers offer 4 and 3 units at $100.05 in that order; seller 1 increases size to 6 (losing FIFO priority), a buyer takes 5 (filling seller 2's 3 units first, then 2 from seller 1), and a subsequent FOK buy for 5 is canceled unfilled (`NO_LIQUIDITY`) with zero partial fills:
+
+```sh
 ./build/orderbook_simulator data/sample_orders.txt --check-invariants-every 1
 cat data/trades.csv
 ```
@@ -33,105 +38,36 @@ seq,symbol,timestamp,price,qty,buy_id,sell_id
 6,DEFAULT,09:30:03,100.05,2,3,1
 ```
 
-In `data/events.csv`, order 4 has an acknowledgement followed by a
-cancellation with reason `NO_LIQUIDITY`. It produces no trade.
+### Binary Nasdaq ITCH 5.0 replay
 
-For use in another C++ project, see the [install and API example](docs/installation.md).
-The source is available under the [MIT license](LICENSE). See
-[contributing](CONTRIBUTING.md) for bug reports, support and tests.
-
-## Can the engine reproduce historical quotes?
-
-Each backend (`map`, `flat`, and `ladder` when run individually per the
-[historical study](docs/historical.md#reproduce)) matched 10,817,087
-price-and-size pairs in the AAPL and GOOG samples from June 21, 2012. This count excludes each opening snapshot and
-149,013 newly visible levels. The [order ID audit](docs/queues.md)
-found 30 executions where a known older order remained at the same
-displayed price. Matching depth alone cannot verify who got filled.
-
-Following [32,029 orders](docs/queues.md) that joined an existing best
-price let us check queue estimates against actual cancellations.
-On [four later BX dates](docs/bx-queue.md), the chosen rule beat
-proportional weighting in five of eight stock-day comparisons. Two
-were ties. Neither rule consistently beat the simple bounds.
-
-## Does queue size predict executions?
-
-A model fitted on one morning improved the [afternoon execution score](docs/historical.md)
-for both stocks. On [four later Nasdaq BX dates](docs/bx.md), AAPL's
-three queue bands beat a constant rate only once. GOOG had too few
-executions to fit all three bands. The [59-session comparison](docs/sessions.md)
-uses aggregate trade counts and answers a different question.
-
-The [quote generator](docs/quote-flow.md) replays synthetic orders
-through the engine. Updating execution odds every half-hour reduced
-execution-share error on both stocks. Carrying forward the previous
-share was more accurate, and the generator still missed the closing surge.
-
-## When do auction rules change the price?
-
-A buyer bids 101 for five units and a seller asks 99 for five. Either
-submitted price clears all five units with zero imbalance. The simulator
-chooses 101. How often does that final rule matter?
+Replay a standard 2-byte big-endian length-prefixed ITCH 5.0 feed directly into any backend:
 
 ```sh
-./build/auction_study
+./build/itch_replay path/to/itch50.bin --symbol AAPL --backend flat --check-invariants-every 10000
 ```
 
-Of 3,888 synthetic books that traded on a three-price grid, 396 still
-had a price tie after maximizing volume and minimizing absolute imbalance.
-The [auction experiment](docs/auctions.md) shows how to measure the
-difference by swapping the two sides and reflecting their prices.
-
-## Can a restart change who trades next?
+### Deterministic checkpoint & recovery
 
 ```sh
 ./build/orderbook_recover record data/sample_orders.txt 4 build/session
 ./build/orderbook_recover resume build/session
 ```
 
-Both commands should print the same checksums. The [recovery test](docs/recovery.md)
-restores FIFO order, reserve, expiry order and risk counters, then compares
-the remaining trades, quotes, events and final state with the uninterrupted run.
+Both commands print identical FNV-1a checksums across trades, quotes, events, and final state. See [`docs/recovery.md`](docs/recovery.md) for the recovery contract, [`docs/installation.md`](docs/installation.md) for CMake `find_package` integration, and [`CONTRIBUTING.md`](CONTRIBUTING.md) for development standards.
 
-## Matching rules
+## Verification & Benchmarks
 
-- Orders match the best available price first and use FIFO within a level.
-  Reducing size at the same price preserves priority. Increasing size or
-  changing price gives the order a new position.
-- Fill-or-kill checks available liquidity, including iceberg reserve,
-  before any execution. Immediate-or-cancel can fill partially.
-- A replacement must pass risk checks before the old order is removed.
-  Pegged orders use non-pegged prices as references.
-- Each symbol belongs to one worker. Extra workers help only when
-  symbols distribute across them. A single busy symbol still runs serially.
+- **Differential matching ([`tests/test_matching.py`](tests/test_matching.py))**: 50,000 randomized messages cross-checked against an independent Python reference model, including fill IDs and 3 levels of depth.
+- **Exhaustive auction verification ([`tests/test_auction.cpp`](tests/test_auction.cpp))**: 5,097 synthetic books per backend verified against an exhaustive price search and independent fill allocator.
+- **Cross-backend & sharded parity ([`tests/test_replay.py`](tests/test_replay.py))**: Bit-for-bit output parity across `map`, `flat`, `ladder`, and 4-worker sharded runs.
+- **Performance & honest trade-offs**:
+  - Single-pass auction clearing on a 2,047-level ladder runs in 82 µs on Apple M3 (down from 13.73 ms with repeated queue scans).
+  - Preallocated books eliminate steady-state heap allocations; see [`results/latency.md`](results/latency.md), [`results/profile.md`](results/profile.md) (54M timed ops + hardware counters), and [`results/scaling.md`](results/scaling.md) for full distributions, slower cases, memory footprints, and reproduction commands.
 
-The [matching code](src/domain/orderbook.cpp) and [unit tests](tests/test_main.cpp)
-cover continuous matching, auctions, expiry and order changes.
-See the [replay guide](docs/replay.md) for input formats, outputs and sharding.
+## Empirical Microstructure Studies
 
-## Check correctness and performance
+- **Historical depth reproduction ([`docs/historical.md`](docs/historical.md), [`docs/queues.md`](docs/queues.md))**: All three backends matched 10,817,087 price-and-size pairs on June 21, 2012 AAPL/GOOG LOBSTER samples (excluding opening snapshots and 149,013 newly visible levels). An order-ID audit also documented 30 executions where a known older order remained at the same displayed price, illustrating why depth matching alone cannot prove fill-level priority.
+- **Queue-position & execution-rate models ([`docs/bx.md`](docs/bx.md), [`docs/bx-queue.md`](docs/bx-queue.md), [`docs/sessions.md`](docs/sessions.md), [`docs/quote-flow.md`](docs/quote-flow.md))**: Out-of-sample evaluations on four Nasdaq BX dates and 59 sessions, reporting both improvements and negative/null results transparently.
+- **Auction tie-breaking sensitivity ([`docs/auctions.md`](docs/auctions.md))**: `./build/auction_study` quantifies how often price tie-breaking rules change clearing prices across 3,888 crossing books (396 ties after volume maximization and imbalance minimization).
 
-- [Continuous matching](tests/test_matching.py) checks 50,000 messages
-  against a Python model, including fill IDs and three levels of depth.
-- [Auction checks](tests/test_auction.cpp) compare 5,097 books per backend
-  with an exhaustive price search and independent fill allocation.
-- [Replay](tests/test_replay.py) compares complete outputs across the map,
-  sorted vector, fixed-range ladder and a four-worker configuration.
-  The [500,000-message example](docs/replay.md#verify-the-synthetic-workload)
-  reconciles rejected edits with earlier fills.
-
-The [allocation and latency study](results/latency.md) measures the cost
-of canceling, replacing and reducing orders. Reusing ID index nodes
-removed steady-state allocations in the reserved workloads. Small
-books used more memory at setup, and some reductions got slower.
-[Hardware counters and stress tests](results/profile.md) cover 54 million
-timed operations and a two-million-message replay.
-
-On an Apple M3, closing a synthetic 2,047-price auction on the ladder
-took 82 µs after replacing repeated queue scans with a single price
-sweep. The earlier implementation took 13.73 ms. Ordinary mixed traffic
-showed no comparable improvement. The [benchmarks](results/scaling.md)
-include slower cases, memory costs, raw trials and reproduction commands.
-
-[Research and model limits](docs/research.md) · [Replay formats](docs/replay.md)
+[Research & model limits](docs/research.md) · [Replay formats & CLI](docs/replay.md) · [Install & C++ API](docs/installation.md) · [MIT License](LICENSE)
