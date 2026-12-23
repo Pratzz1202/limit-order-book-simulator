@@ -1285,6 +1285,53 @@ TEST_CASE(test_crossing_auction_keeps_partially_filled_peg) {
     REQUIRE_EQ(qty, 1);
 }
 
+TEST_CASE(test_spsc_queue_wraparound_and_cached_indices) {
+    // Capacity 4 holds 3 items (1 slot distinguishes full from empty).
+    SpscQueue<int> q(4);
+    int out = 0;
+    REQUIRE(!q.tryPop(out));
+    for (int round = 0; round < 32; ++round) {
+        const int base = round * 3;
+        REQUIRE(q.tryPush(base + 1));
+        REQUIRE(q.tryPush(base + 2));
+        REQUIRE(q.tryPush(base + 3));
+        REQUIRE(!q.tryPush(base + 4)); // full
+        REQUIRE(q.tryPop(out) && out == base + 1);
+        REQUIRE(q.tryPop(out) && out == base + 2);
+        REQUIRE(q.tryPop(out) && out == base + 3);
+        REQUIRE(!q.tryPop(out)); // empty
+    }
+}
+
+TEST_CASE(test_parser_zero_alloc_parity_human_and_compact) {
+    EventParser p(100);
+    // Time boundary checks
+    REQUIRE(EventParser::parseTimeSeconds("0:0:0") == 0);
+    REQUIRE(EventParser::parseTimeSeconds("23:59:59") == 86399);
+    REQUIRE(!EventParser::parseTimeSeconds("-1:00:00").has_value());
+    REQUIRE(!EventParser::parseTimeSeconds("09:30:00 ").has_value());
+    REQUIRE(!EventParser::parseTimeSeconds("09:30:00:00").has_value());
+    REQUIRE(!EventParser::parseTimeSeconds("09::00").has_value());
+
+    // Human & compact parity with full optional fields
+    auto h = p.parseLine(
+        "09:30:00.123 LIMIT BUY 100.25 50 id=7 tif=GTD gtd=15:30:00 peak=10 peg=PRIMARY "
+        "peg_offset=0.05 symbol=AAPL owner=desk1",
+        1);
+    auto c = p.parseLine("A,09:30:00.123,7,BUY,100.25,50,GTD,AAPL,desk1,15:30:00,10,PRIMARY,0.05", 1);
+    REQUIRE(h.ok && c.ok);
+    REQUIRE_EQ(h.event.timestampSeconds, c.event.timestampSeconds);
+    REQUIRE_EQ(h.event.symbol, c.event.symbol);
+    REQUIRE_EQ(h.event.order.id, c.event.order.id);
+    REQUIRE_EQ(h.event.order.priceTicks, c.event.order.priceTicks);
+    REQUIRE_EQ(h.event.order.quantity, c.event.order.quantity);
+    REQUIRE_EQ(h.event.order.displayQty, c.event.order.displayQty);
+    REQUIRE_EQ(h.event.order.expirySeconds, c.event.order.expirySeconds);
+    REQUIRE(h.event.order.pegType == c.event.order.pegType);
+    REQUIRE_EQ(h.event.order.pegOffsetTicks, c.event.order.pegOffsetTicks);
+    REQUIRE_EQ(h.event.order.owner, c.event.order.owner);
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;

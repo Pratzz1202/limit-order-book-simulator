@@ -16,7 +16,6 @@
 #include <memory>
 #include <string>
 #include <thread>
-#include <unordered_set>
 #include <vector>
 
 std::string addSuffixPath(const std::string& path, const std::string& suffix) {
@@ -236,7 +235,6 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
     uint64_t throttled = 0;
     std::string line;
     uint64_t parseRejects = 0;
-    std::unordered_set<std::string> symbolsSeen;
     auto start = std::chrono::steady_clock::now();
     while (!failed.load() && std::getline(fin, line)) {
         auto parsed = parser.parseLine(line, ++seq, cfg.defaultSymbol);
@@ -259,7 +257,6 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         EngineEvent ev = std::move(parsed.event);
         if (ev.symbol.empty()) ev.symbol = cfg.defaultSymbol;
         size_t idx = shardForSymbol(ev.symbol, args.threads);
-        symbolsSeen.insert(ev.symbol);
         ++workers[idx]->eventsRouted;
         auto& q = *workers[idx]->queue;
         while (true) {
@@ -303,12 +300,15 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
 
     // Idle workers and uneven symbol volume limit parallel speedup.
     size_t busyShards = 0;
-    for (const auto& w : workers)
+    size_t distinctSymbols = 0;
+    for (const auto& w : workers) {
         if (w->eventsRouted > 0) ++busyShards;
+        distinctSymbols += w->engine->symbolCount();
+    }
     if (busyShards < args.threads) {
         std::cerr << "[shard] warning: " << busyShards << " of " << args.threads
-                  << " worker threads received events (" << symbolsSeen.size() << " distinct symbol"
-                  << (symbolsSeen.size() == 1 ? "" : "s") << " in input).\n"
+                  << " worker threads received events (" << distinctSymbols << " distinct symbol"
+                  << (distinctSymbols == 1 ? "" : "s") << " in input).\n"
                   << "[shard] sharding is by symbol, so throughput is bounded by the busiest"
                      " symbol, not by --threads.\n";
     }
@@ -355,7 +355,7 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         summary->stats = total;
         summary->wallSeconds = std::chrono::duration<double>(end - start).count();
         summary->busyShards = busyShards;
-        summary->distinctSymbols = symbolsSeen.size();
+        summary->distinctSymbols = distinctSymbols;
     }
 
     if (args.threads > 0) {

@@ -25,7 +25,11 @@ private:
     void workerLoop();
     static size_t nextPow2(size_t v);
 
+#if defined(__aarch64__) || defined(__APPLE__)
+    static constexpr size_t kCacheLine = 128;
+#else
     static constexpr size_t kCacheLine = 64;
+#endif
 
     BufferedCsvWriter sink_;
     std::thread worker_;
@@ -34,9 +38,11 @@ private:
     size_t capacity_{1 << 16};
 
     // Same false-sharing separation as SpscQueue: head_ is the I/O thread's,
-    // tail_ is the producer's, and they were sharing a line.
+    // tail_ is the producer's. Each side caches the opposite index locally.
     alignas(kCacheLine) std::atomic<size_t> head_{0};
+    size_t cachedTail_{0};
     alignas(kCacheLine) std::atomic<size_t> tail_{0};
+    size_t cachedHead_{0};
     alignas(kCacheLine) std::atomic<bool> stop_{false};
     std::atomic<bool> opened_{false};
     std::atomic<uint64_t> flushReq_{0};

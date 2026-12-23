@@ -1,24 +1,92 @@
 #include "feed/parser.h"
+#include <array>
 #include <charconv>
 #include <limits>
-#include <sstream>
 #include <string_view>
-#include <vector>
 
 namespace {
+bool isSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+bool nextToken(std::string_view& rest, std::string_view& tok) {
+    size_t i = 0;
+    while (i < rest.size() && isSpace(rest[i])) ++i;
+    if (i >= rest.size()) {
+        rest = {};
+        return false;
+    }
+    size_t j = i;
+    while (j < rest.size() && !isSpace(rest[j])) ++j;
+    tok = rest.substr(i, j - i);
+    rest.remove_prefix(j);
+    return true;
+}
+
 bool parseInt(std::string_view s, int& out) {
+    if (s.empty()) return false;
     auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), out);
     return error == std::errc{} && end == s.data() + s.size();
 }
+
+bool parseUnsignedPart(std::string_view s, int& out) {
+    if (s.empty() || s.front() < '0' || s.front() > '9') return false;
+    auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), out);
+    return error == std::errc{} && end == s.data() + s.size();
+}
+
+std::optional<int64_t> parseTimeSecondsView(std::string_view ts) {
+    const size_t c1 = ts.find(':');
+    if (c1 == std::string_view::npos) return std::nullopt;
+    const size_t c2 = ts.find(':', c1 + 1);
+    if (c2 == std::string_view::npos) return std::nullopt;
+    if (ts.find(':', c2 + 1) != std::string_view::npos) return std::nullopt;
+    int h = 0, m = 0, s = 0;
+    if (!parseUnsignedPart(ts.substr(0, c1), h) ||
+        !parseUnsignedPart(ts.substr(c1 + 1, c2 - c1 - 1), m) ||
+        !parseUnsignedPart(ts.substr(c2 + 1), s))
+        return std::nullopt;
+    if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return std::nullopt;
+    return static_cast<int64_t>(h * 3600 + m * 60 + s);
+}
+
 // Keep the exact input timestamp on events. Expiry deadlines are whole seconds.
-int64_t eventSeconds(const std::string& timestamp) {
+int64_t eventSeconds(std::string_view timestamp) {
     const auto dot = timestamp.find('.');
-    if (dot == std::string::npos) return EventParser::parseTimeSeconds(timestamp).value_or(-1);
-    const auto digits = std::string_view(timestamp).substr(dot + 1);
+    if (dot == std::string_view::npos) return parseTimeSecondsView(timestamp).value_or(-1);
+    const auto digits = timestamp.substr(dot + 1);
     if (digits.empty() || digits.size() > 9 ||
         digits.find_first_not_of("0123456789") != std::string_view::npos)
         return -1;
-    return EventParser::parseTimeSeconds(timestamp.substr(0, dot)).value_or(-1);
+    return parseTimeSecondsView(timestamp.substr(0, dot)).value_or(-1);
+}
+
+std::optional<OrderSide> parseSideView(std::string_view s) {
+    if (s == "BUY") return OrderSide::BUY;
+    if (s == "SELL") return OrderSide::SELL;
+    return std::nullopt;
+}
+
+std::optional<OrderType> parseTypeView(std::string_view s) {
+    if (s == "LIMIT") return OrderType::LIMIT;
+    if (s == "MARKET") return OrderType::MARKET;
+    return std::nullopt;
+}
+
+std::optional<TimeInForce> parseTifView(std::string_view s) {
+    if (s == "GTC") return TimeInForce::GTC;
+    if (s == "IOC") return TimeInForce::IOC;
+    if (s == "FOK") return TimeInForce::FOK;
+    if (s == "DAY") return TimeInForce::DAY;
+    if (s == "GTD") return TimeInForce::GTD;
+    return std::nullopt;
+}
+
+std::optional<PegType> parsePegView(std::string_view s) {
+    if (s == "NONE") return PegType::NONE;
+    if (s == "MID") return PegType::MID;
+    if (s == "PRIMARY") return PegType::PRIMARY;
+    return std::nullopt;
 }
 } // namespace
 
@@ -56,39 +124,23 @@ bool EventParser::parseOffset(std::string_view s, int& offset) const {
 }
 
 std::optional<int64_t> EventParser::parseTimeSeconds(const std::string& ts) {
-    int h = 0, m = 0, s = 0;
-    char c1 = ':', c2 = ':';
-    std::istringstream iss(ts);
-    if (!(iss >> h >> c1 >> m >> c2 >> s)) return std::nullopt;
-    if (!iss.eof() || c1 != ':' || c2 != ':') return std::nullopt;
-    if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return std::nullopt;
-    return static_cast<int64_t>(h * 3600 + m * 60 + s);
+    return parseTimeSecondsView(ts);
 }
 
 std::optional<OrderSide> EventParser::parseSide(const std::string& s) {
-    if (s == "BUY") return OrderSide::BUY;
-    if (s == "SELL") return OrderSide::SELL;
-    return std::nullopt;
+    return parseSideView(s);
 }
+
 std::optional<OrderType> EventParser::parseType(const std::string& s) {
-    if (s == "LIMIT") return OrderType::LIMIT;
-    if (s == "MARKET") return OrderType::MARKET;
-    return std::nullopt;
+    return parseTypeView(s);
 }
+
 std::optional<TimeInForce> EventParser::parseTif(const std::string& s) {
-    if (s == "GTC") return TimeInForce::GTC;
-    if (s == "IOC") return TimeInForce::IOC;
-    if (s == "FOK") return TimeInForce::FOK;
-    if (s == "DAY") return TimeInForce::DAY;
-    if (s == "GTD") return TimeInForce::GTD;
-    return std::nullopt;
+    return parseTifView(s);
 }
 
 std::optional<PegType> EventParser::parsePeg(const std::string& s) {
-    if (s == "NONE") return PegType::NONE;
-    if (s == "MID") return PegType::MID;
-    if (s == "PRIMARY") return PegType::PRIMARY;
-    return std::nullopt;
+    return parsePegView(s);
 }
 
 ParseResult EventParser::parseLine(const std::string& line, uint64_t seq,
@@ -114,32 +166,31 @@ ParseResult EventParser::parseLine(const std::string& line, uint64_t seq,
 
 ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
                                         const std::string& defaultSymbol) const {
-    std::istringstream iss(line);
-    std::string ts;
-    if (!(iss >> ts)) return {false, RejectReason::MALFORMED, {}};
-    std::string word;
-    if (!(iss >> word)) return {false, RejectReason::MALFORMED, {}};
+    std::string_view rest(line);
+    std::string_view ts, word;
+    if (!nextToken(rest, ts)) return {false, RejectReason::MALFORMED, {}};
+    if (!nextToken(rest, word)) return {false, RejectReason::MALFORMED, {}};
 
     EngineEvent ev;
     ev.seq = seq;
-    ev.timestamp = ts;
+    ev.timestamp.assign(ts);
     ev.timestampSeconds = eventSeconds(ts);
     ev.symbol = defaultSymbol;
 
     if (word == "CANCEL") {
-        std::string tok;
+        std::string_view tok;
         bool haveId = false;
-        while (iss >> tok) {
-            if (tok.rfind("id=", 0) == 0) {
-                std::string v = tok.substr(3);
+        while (nextToken(rest, tok)) {
+            if (tok.starts_with("id=")) {
+                const auto v = tok.substr(3);
                 int idv = 0;
                 if (!v.empty() && parseInt(v, idv)) {
                     ev.targetId = idv;
                     haveId = true;
                 } else
                     return {false, RejectReason::MALFORMED, {}};
-            } else if (tok.rfind("symbol=", 0) == 0) {
-                ev.symbol = tok.substr(7);
+            } else if (tok.starts_with("symbol=")) {
+                ev.symbol.assign(tok.substr(7));
             } else
                 return {false, RejectReason::MALFORMED, {}};
         }
@@ -149,32 +200,32 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
     }
 
     if (word == "MODIFY") {
-        std::string tok;
+        std::string_view tok;
         bool haveId = false, havePx = false, haveQty = false;
         Price px = 0;
         int q = 0;
         int idv = 0;
-        while (iss >> tok) {
-            if (tok.rfind("id=", 0) == 0) {
-                std::string v = tok.substr(3);
+        while (nextToken(rest, tok)) {
+            if (tok.starts_with("id=")) {
+                const auto v = tok.substr(3);
                 if (!v.empty() && parseInt(v, idv))
                     haveId = true;
                 else
                     return {false, RejectReason::MALFORMED, {}};
-            } else if (tok.rfind("price=", 0) == 0) {
-                std::string v = tok.substr(6);
+            } else if (tok.starts_with("price=")) {
+                const auto v = tok.substr(6);
                 if (!v.empty() && parseTicks(v, px))
                     havePx = true;
                 else
                     return {false, RejectReason::MALFORMED, {}};
-            } else if (tok.rfind("qty=", 0) == 0) {
-                std::string v = tok.substr(4);
+            } else if (tok.starts_with("qty=")) {
+                const auto v = tok.substr(4);
                 if (!v.empty() && parseInt(v, q))
                     haveQty = true;
                 else
                     return {false, RejectReason::MALFORMED, {}};
-            } else if (tok.rfind("symbol=", 0) == 0) {
-                ev.symbol = tok.substr(7);
+            } else if (tok.starts_with("symbol=")) {
+                ev.symbol.assign(tok.substr(7));
             } else
                 return {false, RejectReason::MALFORMED, {}};
         }
@@ -189,10 +240,10 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
     }
 
     if (word == "AUCTION_OPEN" || word == "AUCTION_CLOSE") {
-        std::string tok;
-        while (iss >> tok) {
-            if (tok.rfind("symbol=", 0) == 0) {
-                ev.symbol = tok.substr(7);
+        std::string_view tok;
+        while (nextToken(rest, tok)) {
+            if (tok.starts_with("symbol=")) {
+                ev.symbol.assign(tok.substr(7));
             } else
                 return {false, RejectReason::MALFORMED, {}};
         }
@@ -200,22 +251,23 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
         return {true, RejectReason::NONE, ev};
     }
 
-    auto maybeType = parseType(word);
+    auto maybeType = parseTypeView(word);
     if (!maybeType) return {false, RejectReason::MALFORMED, {}};
-    std::string sideStr;
-    if (!(iss >> sideStr)) return {false, RejectReason::MALFORMED, {}};
-    auto maybeSide = parseSide(sideStr);
+    std::string_view sideStr;
+    if (!nextToken(rest, sideStr)) return {false, RejectReason::MALFORMED, {}};
+    auto maybeSide = parseSideView(sideStr);
     if (!maybeSide) return {false, RejectReason::MALFORMED, {}};
 
     Order o;
-    o.timestamp = ts;
+    o.timestamp = ev.timestamp;
     o.type = *maybeType;
     o.side = *maybeSide;
     o.tif = TimeInForce::GTC;
 
     if (o.type == OrderType::LIMIT) {
-        std::string pxStr, qtyStr;
-        if (!(iss >> pxStr >> qtyStr)) return {false, RejectReason::MALFORMED, {}};
+        std::string_view pxStr, qtyStr;
+        if (!nextToken(rest, pxStr) || !nextToken(rest, qtyStr))
+            return {false, RejectReason::MALFORMED, {}};
         Price px = 0;
         int q = 0;
         if (!parseTicks(pxStr, px) || !parseInt(qtyStr, q)) return {false, RejectReason::MALFORMED, {}};
@@ -225,8 +277,8 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
         o.priceTicks = px;
         o.quantity = q;
     } else {
-        std::string qtyStr;
-        if (!(iss >> qtyStr)) return {false, RejectReason::MALFORMED, {}};
+        std::string_view qtyStr;
+        if (!nextToken(rest, qtyStr)) return {false, RejectReason::MALFORMED, {}};
         int q = 0;
         if (!parseInt(qtyStr, q)) return {false, RejectReason::MALFORMED, {}};
         if (q <= 0) return {false, RejectReason::INVALID_QTY, {}};
@@ -234,44 +286,44 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
         o.priceTicks = 0;
     }
 
-    std::string tok;
+    std::string_view tok;
     std::optional<int64_t> gtdSeconds;
-    while (iss >> tok) {
-        if (tok.rfind("id=", 0) == 0) {
-            std::string v = tok.substr(3);
+    while (nextToken(rest, tok)) {
+        if (tok.starts_with("id=")) {
+            const auto v = tok.substr(3);
             int idv = 0;
             if (v.empty() || !parseInt(v, idv)) return {false, RejectReason::MALFORMED, {}};
             o.id = idv;
-        } else if (tok.rfind("tif=", 0) == 0) {
-            auto maybeT = parseTif(tok.substr(4));
+        } else if (tok.starts_with("tif=")) {
+            auto maybeT = parseTifView(tok.substr(4));
             if (maybeT)
                 o.tif = *maybeT;
             else
                 return {false, RejectReason::INVALID_TIF, {}};
-        } else if (tok.rfind("gtd=", 0) == 0) {
-            auto maybe = parseTimeSeconds(tok.substr(4));
+        } else if (tok.starts_with("gtd=")) {
+            auto maybe = parseTimeSecondsView(tok.substr(4));
             if (!maybe) return {false, RejectReason::INVALID_GTD, {}};
             gtdSeconds = *maybe;
-        } else if (tok.rfind("peak=", 0) == 0 || tok.rfind("display=", 0) == 0) {
-            std::string v = tok.substr(tok.find('=') + 1);
+        } else if (tok.starts_with("peak=") || tok.starts_with("display=")) {
+            const auto v = tok.substr(tok.find('=') + 1);
             int pv = 0;
             if (!v.empty() && parseInt(v, pv))
                 o.displayQty = pv;
             else
                 return {false, RejectReason::MALFORMED, {}};
-        } else if (tok.rfind("peg=", 0) == 0) {
-            auto maybeP = parsePeg(tok.substr(4));
+        } else if (tok.starts_with("peg=")) {
+            auto maybeP = parsePegView(tok.substr(4));
             if (maybeP)
                 o.pegType = *maybeP;
             else
                 return {false, RejectReason::INVALID_PEG, {}};
-        } else if (tok.rfind("peg_offset=", 0) == 0) {
-            std::string v = tok.substr(11);
+        } else if (tok.starts_with("peg_offset=")) {
+            const auto v = tok.substr(11);
             if (!parseOffset(v, o.pegOffsetTicks)) return {false, RejectReason::MALFORMED, {}};
-        } else if (tok.rfind("symbol=", 0) == 0) {
-            ev.symbol = tok.substr(7);
-        } else if (tok.rfind("owner=", 0) == 0) {
-            o.owner = tok.substr(6);
+        } else if (tok.starts_with("symbol=")) {
+            ev.symbol.assign(tok.substr(7));
+        } else if (tok.starts_with("owner=")) {
+            o.owner.assign(tok.substr(6));
         } else
             return {false, RejectReason::MALFORMED, {}};
     }
@@ -287,61 +339,63 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
     }
 
     ev.type = EventType::ADD;
-    ev.order = o;
+    ev.order = std::move(o);
     return {true, RejectReason::NONE, ev};
 }
 
 ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t seq,
                                              const std::string& defaultSymbol) const {
     // Compact:
-    // A,ts,id,side,price,qty[,tif[,symbol[,owner[,gtd]]]]
+    // A,ts,id,side,price,qty[,tif[,symbol[,owner[,gtd[,peak[,peg[,peg_offset]]]]]]]
     // X,ts,id[,symbol]
     // M,ts,id,price,qty[,symbol]
     // O,ts[,symbol] (auction open)
     // C,ts[,symbol] (auction close)
     if (line.empty()) return {false, RejectReason::MALFORMED, {}};
-    char tag = line[0];
+    const char tag = line[0];
     if (!(tag == 'A' || tag == 'X' || tag == 'M' || tag == 'O' || tag == 'C'))
         return {false, RejectReason::MALFORMED, {}};
 
-    std::vector<std::string> parts;
-    parts.reserve(10);
-    std::string cur;
-    cur.reserve(line.size());
-    for (char c : line) {
-        if (c == ',') {
-            parts.push_back(cur);
-            cur.clear();
-        } else
-            cur.push_back(c);
-    }
-    parts.push_back(cur);
-
     const bool auction = tag == 'O' || tag == 'C';
     const size_t maxFields = auction ? 3 : (tag == 'X' ? 4 : (tag == 'M' ? 6 : 13));
-    if (parts.size() < (auction ? 2u : 3u) || parts.size() > maxFields)
-        return {false, RejectReason::MALFORMED, {}};
+
+    std::array<std::string_view, 13> parts{};
+    size_t nparts = 0;
+    std::string_view sv(line);
+    size_t start = 0;
+    while (true) {
+        if (nparts >= maxFields) return {false, RejectReason::MALFORMED, {}};
+        const size_t comma = sv.find(',', start);
+        if (comma == std::string_view::npos) {
+            parts[nparts++] = sv.substr(start);
+            break;
+        }
+        parts[nparts++] = sv.substr(start, comma - start);
+        start = comma + 1;
+    }
+
+    if (nparts < (auction ? 2u : 3u)) return {false, RejectReason::MALFORMED, {}};
     EngineEvent ev;
     ev.seq = seq;
-    ev.timestamp = parts[1];
+    ev.timestamp.assign(parts[1]);
     ev.timestampSeconds = eventSeconds(parts[1]);
     ev.symbol = defaultSymbol;
 
     if (tag == 'X') {
         int idv = 0;
         if (!parseInt(parts[2], idv)) return {false, RejectReason::MALFORMED, {}};
-        if (parts.size() >= 4 && !parts[3].empty()) ev.symbol = parts[3];
+        if (nparts >= 4 && !parts[3].empty()) ev.symbol.assign(parts[3]);
         ev.type = EventType::CANCEL;
         ev.targetId = idv;
         return {true, RejectReason::NONE, ev};
     }
     if (auction) {
-        if (parts.size() >= 3 && !parts[2].empty()) ev.symbol = parts[2];
+        if (nparts >= 3 && !parts[2].empty()) ev.symbol.assign(parts[2]);
         ev.type = (tag == 'O') ? EventType::AUCTION_OPEN : EventType::AUCTION_CLOSE;
         return {true, RejectReason::NONE, ev};
     }
     if (tag == 'M') {
-        if (parts.size() < 5) return {false, RejectReason::MALFORMED, {}};
+        if (nparts < 5) return {false, RejectReason::MALFORMED, {}};
         int idv = 0, q = 0;
         Price px = 0;
         if (!parseInt(parts[2], idv)) return {false, RejectReason::MALFORMED, {}};
@@ -349,7 +403,7 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
         if (!parseInt(parts[4], q)) return {false, RejectReason::MALFORMED, {}};
         if (px <= 0) return {false, RejectReason::INVALID_PRICE, {}};
         if (q <= 0) return {false, RejectReason::INVALID_QTY, {}};
-        if (parts.size() >= 6 && !parts[5].empty()) ev.symbol = parts[5];
+        if (nparts >= 6 && !parts[5].empty()) ev.symbol.assign(parts[5]);
         ev.type = EventType::MODIFY;
         ev.targetId = idv;
         ev.newPriceTicks = px;
@@ -358,11 +412,11 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
     }
 
     // 'A'
-    if (parts.size() < 6) return {false, RejectReason::MALFORMED, {}};
+    if (nparts < 6) return {false, RejectReason::MALFORMED, {}};
     int idv = 0, q = 0;
     Price px = 0;
     if (!parseInt(parts[2], idv)) return {false, RejectReason::MALFORMED, {}};
-    auto maybeSide = parseSide(parts[3]);
+    auto maybeSide = parseSideView(parts[3]);
     if (!maybeSide) return {false, RejectReason::MALFORMED, {}};
     if (!parseTicks(parts[4], px)) return {false, RejectReason::MALFORMED, {}};
     if (!parseInt(parts[5], q)) return {false, RejectReason::MALFORMED, {}};
@@ -378,30 +432,30 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
     o.quantity = q;
     o.tif = TimeInForce::GTC;
 
-    if (parts.size() >= 7 && !parts[6].empty()) {
-        auto maybeT = parseTif(parts[6]);
+    if (nparts >= 7 && !parts[6].empty()) {
+        auto maybeT = parseTifView(parts[6]);
         if (!maybeT) return {false, RejectReason::INVALID_TIF, {}};
         o.tif = *maybeT;
     }
-    if (parts.size() >= 8 && !parts[7].empty()) ev.symbol = parts[7];
-    if (parts.size() >= 9 && !parts[8].empty()) o.owner = parts[8];
-    if (parts.size() >= 10 && !parts[9].empty()) {
+    if (nparts >= 8 && !parts[7].empty()) ev.symbol.assign(parts[7]);
+    if (nparts >= 9 && !parts[8].empty()) o.owner.assign(parts[8]);
+    if (nparts >= 10 && !parts[9].empty()) {
         if (o.tif != TimeInForce::GTD) return {false, RejectReason::INVALID_GTD, {}};
-        auto maybe = parseTimeSeconds(parts[9]);
+        auto maybe = parseTimeSecondsView(parts[9]);
         if (!maybe) return {false, RejectReason::INVALID_GTD, {}};
         o.expirySeconds = *maybe;
     }
-    if (parts.size() >= 11 && !parts[10].empty()) {
+    if (nparts >= 11 && !parts[10].empty()) {
         int pv = 0;
         if (!parseInt(parts[10], pv)) return {false, RejectReason::MALFORMED, {}};
         o.displayQty = pv;
     }
-    if (parts.size() >= 12 && !parts[11].empty()) {
-        auto maybeP = parsePeg(parts[11]);
+    if (nparts >= 12 && !parts[11].empty()) {
+        auto maybeP = parsePegView(parts[11]);
         if (!maybeP) return {false, RejectReason::INVALID_PEG, {}};
         o.pegType = *maybeP;
     }
-    if (parts.size() >= 13 && !parts[12].empty()) {
+    if (nparts >= 13 && !parts[12].empty()) {
         if (!parseOffset(parts[12], o.pegOffsetTicks)) return {false, RejectReason::MALFORMED, {}};
     }
 
@@ -411,6 +465,6 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
     }
 
     ev.type = EventType::ADD;
-    ev.order = o;
+    ev.order = std::move(o);
     return {true, RejectReason::NONE, ev};
 }
