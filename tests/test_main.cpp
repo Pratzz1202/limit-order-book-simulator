@@ -1411,6 +1411,39 @@ TEST_CASE(test_mixed_process_event_sparse_seq_and_process_line_monotonic) {
     REQUIRE_EQ(splitCsv(lines2[1])[0], std::string("102"));
 }
 
+TEST_CASE(test_peg_unchanged_effective_price_preserves_fifo_priority) {
+    // Regression: when a peg's raw reference target changes but clamping against
+    // the opposite touch leaves its final effective price unchanged, it must NOT
+    // be unlinked and reinserted behind newer resting orders at that price.
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9000, 12000);
+        book.setKeepTrades(true);
+        Order o1(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+        Order o2(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 11000, 10);
+        // Primary peg Buy +500 ticks -> rests at 10500.
+        Order o3(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 10, "", -1, 0,
+                 PegType::PRIMARY, 500);
+        // Primary peg Sell -500 ticks -> raw target 10500, clamped above best bid 10500 -> rests at 10501.
+        Order o4(4, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 10, "", -1, 0,
+                 PegType::PRIMARY, -500);
+        // Static limit Sell at 10501 arrives AFTER order 4.
+        Order o5(5, "09:30:03", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10501, 10);
+        REQUIRE(book.addOrder(o1).ok());
+        REQUIRE(book.addOrder(o2).ok());
+        REQUIRE(book.addOrder(o3).ok());
+        REQUIRE(book.addOrder(o4).ok());
+        REQUIRE(book.addOrder(o5).ok());
+
+        Order mktBuy(6, "09:30:04", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 1);
+        auto res = book.addOrder(mktBuy);
+        REQUIRE(res.ok());
+        REQUIRE_EQ(res.filledQty, 1);
+        REQUIRE(!book.trades().empty());
+        REQUIRE_EQ(book.trades().back().sellId, 4);
+        REQUIRE(book.checkInvariants());
+    }
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;

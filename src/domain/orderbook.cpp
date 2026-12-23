@@ -1223,13 +1223,27 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         int id;
         OrderIdx idx;
         OrderSide side;
+        Price oldPx;
         Price targetPx;
     };
-    std::vector<PendingMove> pendingMoves;
+    std::vector<PendingMove> candidates;
+    std::vector<PendingMove> actualMoves;
+    std::vector<PendingMove> evictMoves;
     std::vector<int> unpriceable;
     std::vector<int> toErase;
 
-    // Phase 1: unlink all pegs whose reference target differs from their old price.
+    Price simBestBid = refBid.value_or(std::numeric_limits<Price>::min());
+    Price simBestAsk = refAsk.value_or(std::numeric_limits<Price>::max());
+    auto foldSimBest = [&](OrderSide s, Price px) {
+        if (s == OrderSide::BUY) {
+            if (px > simBestBid) simBestBid = px;
+        } else {
+            if (px < simBestAsk) simBestAsk = px;
+        }
+    };
+
+    // Phase 1: classify each peg without mutating the book yet so we can check
+    // final clamped prices before unlinking anything.
     for (size_t pos = 0; pos < count; ++pos) {
         const int id = count == 1 ? *peggedIds_.begin() : pegPriority_.at(pos);
         auto it = idIndex_.find(id);
@@ -1248,43 +1262,67 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         auto maybePx = rawTarget(side, peg, store_.pegOffset[idx]);
         if (!maybePx || !priceInRange(*maybePx)) {
             unpriceable.push_back(id);
+            foldSimBest(side, oldPx);
             continue;
         }
-        if (*maybePx == oldPx) continue;
-
-        auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
-        auto* lvl = book.find(oldPx);
-        if (!lvl) continue;
-        levelRemove(*lvl, idx);
-        if (levelEmpty(*lvl)) book.erase(oldPx);
-        pendingMoves.push_back({id, idx, side, *maybePx});
+        if (*maybePx == oldPx) {
+            foldSimBest(side, oldPx);
+            continue;
+        }
+        candidates.push_back({id, idx, side, oldPx, *maybePx});
     }
-    updateBestOnChange(sides);
 
-    // Phase 2: re-insert moved pegs in priority order, clamping against live
-    // opposite touch so simultaneous bid/ask pegs never cross the book.
-    for (const auto& m : pendingMoves) {
-        Price newPx = m.targetPx;
-        if (m.side == OrderSide::BUY && bestAskPx_ != std::numeric_limits<Price>::max() &&
-            newPx >= bestAskPx_) {
-            newPx = bestAskPx_ - 1;
-        } else if (m.side == OrderSide::SELL && bestBidPx_ != std::numeric_limits<Price>::min() &&
-                   newPx <= bestBidPx_) {
-            newPx = bestBidPx_ + 1;
+    // Phase 2: resolve final clamped prices in priority order. Only pegs whose
+    // final effective price actually changes are unlinked and reinserted; pegs
+    // that clamp back to their existing price keep their FIFO queue position.
+    for (const auto& c : candidates) {
+        Price newPx = c.targetPx;
+        if (c.side == OrderSide::BUY && simBestAsk != std::numeric_limits<Price>::max() &&
+            newPx >= simBestAsk) {
+            newPx = simBestAsk - 1;
+        } else if (c.side == OrderSide::SELL && simBestBid != std::numeric_limits<Price>::min() &&
+                   newPx <= simBestBid) {
+            newPx = simBestBid + 1;
         }
         if (!priceInRange(newPx)) {
-            idIndex_.erase(m.id);
-            removeExpiryIndex(m.id);
-            store_.free(m.idx);
-            toErase.push_back(m.id);
+            evictMoves.push_back(c);
             continue;
         }
-        store_.price[m.idx] = newPx;
-        auto& book = (m.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
-        auto& newLvl = book.getOrCreate(newPx);
-        levelPushBack(newLvl, m.idx);
-        updateBestOnChange(sides);
+        if (newPx == c.oldPx) {
+            foldSimBest(c.side, c.oldPx);
+            continue;
+        }
+        actualMoves.push_back({c.id, c.idx, c.side, c.oldPx, newPx});
+        foldSimBest(c.side, newPx);
     }
+
+    for (const auto& e : evictMoves) {
+        auto& book = (e.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
+        if (auto* lvl = book.find(e.oldPx)) {
+            levelRemove(*lvl, e.idx);
+            if (levelEmpty(*lvl)) book.erase(e.oldPx);
+        }
+        idIndex_.erase(e.id);
+        removeExpiryIndex(e.id);
+        store_.free(e.idx);
+        toErase.push_back(e.id);
+    }
+
+    for (const auto& m : actualMoves) {
+        auto& book = (m.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
+        auto* lvl = book.find(m.oldPx);
+        if (!lvl) continue;
+        levelRemove(*lvl, m.idx);
+        if (levelEmpty(*lvl)) book.erase(m.oldPx);
+    }
+
+    for (const auto& m : actualMoves) {
+        store_.price[m.idx] = m.targetPx;
+        auto& book = (m.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
+        auto& newLvl = book.getOrCreate(m.targetPx);
+        levelPushBack(newLvl, m.idx);
+    }
+    updateBestOnChange(sides);
 
     // Phase 3: evict any unpriceable peg that now crosses the final opposite touch.
     for (int id : unpriceable) {
