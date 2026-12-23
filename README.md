@@ -62,7 +62,7 @@ Both commands print identical FNV-1a checksums across trades, quotes, events, an
 - **Cross-backend & sharded parity ([`tests/test_replay.py`](tests/test_replay.py))**: Bit-for-bit output parity across `map`, `flat`, `ladder`, and 4-worker sharded runs.
 - **Performance & honest trade-offs**:
   - Single-pass auction clearing on a 2,047-level ladder runs in 82 µs on Apple M3 (down from 13.73 ms with repeated queue scans).
-  - Preallocated books eliminate steady-state heap allocations; see [`results/latency.md`](results/latency.md), [`results/profile.md`](results/profile.md) (54M timed ops + hardware counters), and [`results/scaling.md`](results/scaling.md) for full distributions, slower cases, memory footprints, and reproduction commands.
+  - Preallocated books eliminate steady-state order-slot and index-node heap allocations within reserved capacity (growth/rehash, unseen risk owners, and expiry maps can still allocate); see [`results/latency.md`](results/latency.md), [`results/profile.md`](results/profile.md) (54M timed ops + hardware counters), and [`results/scaling.md`](results/scaling.md) for full distributions, slower cases, memory footprints, and reproduction commands.
 
 ## Empirical Microstructure Studies
 

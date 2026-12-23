@@ -1,6 +1,17 @@
-// Binary Nasdaq TotalView-ITCH 5.0 replay driver.
-// Decodes 2-byte big-endian length-prefixed ITCH 5.0 messages directly into
+// Binary Nasdaq TotalView-ITCH 5.0 historical book reconstruction driver.
+//
+// Decodes 2-byte big-endian length-prefixed ITCH 5.0 binary frames into
 // OrderBook instances at ITCH's native 4-decimal fixed-point tick scale (10000).
+//
+// Historical reconstruction semantics (strict by default):
+//   - Fails loudly on truncated frame headers, zero-length frames, truncated
+//     payloads, short message bodies, duplicate order references, unknown
+//     execution/cancel/delete/replace references, and over-executions/cancels.
+//   - Rejects crossing displayed-order additions/replacements rather than
+//     generating simulated matches: executions come exclusively from exchange
+//     E/C messages.
+//   - Preserves 6-byte big-endian nanosecond timestamps on every decoded frame
+//     and reports book_ops/s separately from total msgs/s.
 #include "domain/orderbook.h"
 #include "domain/price_format.h"
 
@@ -16,6 +27,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -27,6 +39,10 @@ uint16_t be16(const uint8_t* p) {
 uint32_t be32(const uint8_t* p) {
     return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
            (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+uint64_t be48(const uint8_t* p) {
+    return (static_cast<uint64_t>(be16(p)) << 32) | static_cast<uint64_t>(be32(p + 2));
 }
 
 uint64_t be64(const uint8_t* p) {
@@ -102,20 +118,31 @@ struct LiveOrder {
     OrderSide side{OrderSide::BUY};
     Price priceTicks{0};
     int qty{0};
+    uint64_t tsNs{0};
 };
 
-// Buffered reader over 2-byte length-prefixed ITCH 5.0 binary frames.
+// Strict buffered reader over 2-byte big-endian length-prefixed ITCH 5.0 frames.
+// Rejects truncated 1-byte headers, zero-length frames, and truncated payloads.
 class FrameReader {
 public:
     explicit FrameReader(std::ifstream& in, size_t chunkBytes = 1 << 20)
         : in_(in), buf_(chunkBytes) {}
 
     bool next(const uint8_t*& payload, uint16_t& len) {
-        if (!ensure(2)) return false;
+        if (!ensure(2)) {
+            if (end_ - pos_ > 0) {
+                throw std::runtime_error("truncated ITCH 5.0 frame header at EOF");
+            }
+            return false;
+        }
         len = be16(buf_.data() + pos_);
         pos_ += 2;
-        if (len == 0) return false;
-        if (!ensure(len)) throw std::runtime_error("truncated ITCH 5.0 message payload");
+        if (len == 0) {
+            throw std::runtime_error("invalid zero-length ITCH 5.0 frame");
+        }
+        if (!ensure(len)) {
+            throw std::runtime_error("truncated ITCH 5.0 message payload");
+        }
         payload = buf_.data() + pos_;
         pos_ += len;
         return true;
@@ -165,6 +192,7 @@ int main(int argc, char* argv[]) try {
 
     constexpr int64_t kItchTickScale = 10000;
     std::unordered_map<uint16_t, std::string> locateToSymbol;
+    std::unordered_set<uint16_t> filteredLocates;
     std::unordered_map<uint16_t, std::unique_ptr<OrderBook>> books;
     std::unordered_map<uint64_t, LiveOrder> liveOrders;
     liveOrders.reserve(args.orderPoolOrders ? args.orderPoolOrders : 65536);
@@ -178,10 +206,34 @@ int main(int argc, char* argv[]) try {
         return *ins->second;
     };
 
+    auto wouldCrossDisplayed = [&](const OrderBook& book, OrderSide side, Price pxTicks) -> bool {
+        double oppPx = 0.0;
+        int64_t oppQty = 0;
+        if (side == OrderSide::BUY) {
+            return book.bestAsk(oppPx, oppQty) && pxTicks >= toTicks(oppPx, kItchTickScale);
+        }
+        return book.bestBid(oppPx, oppQty) && pxTicks <= toTicks(oppPx, kItchTickScale);
+    };
+
+    auto isTrackedLocate = [&](uint16_t locate) -> bool {
+        if (args.symbolFilter.empty()) return true;
+        return filteredLocates.contains(locate);
+    };
+
     int nextLocalId = 1;
+    auto allocLocalId = [&]() -> int {
+        if (nextLocalId == std::numeric_limits<int>::max()) {
+            throw std::overflow_error("ITCH local order ID space exhausted (int32 limit)");
+        }
+        return nextLocalId++;
+    };
+
     uint64_t totalMsgs = 0;
     uint64_t bookOps = 0;
     uint64_t adds = 0, execs = 0, cancels = 0, deletes = 0, replaces = 0, skipped = 0;
+    bool hasTs = false;
+    uint64_t firstTsNs = 0;
+    uint64_t lastTsNs = 0;
 
     FrameReader reader(fin);
     const uint8_t* msg = nullptr;
@@ -191,41 +243,73 @@ int main(int argc, char* argv[]) try {
     while ((!args.limit || totalMsgs < args.limit) && reader.next(msg, len)) {
         ++totalMsgs;
         const char type = static_cast<char>(msg[0]);
+        uint64_t tsNs = 0;
+        if (len >= 11) {
+            tsNs = be48(msg + 5);
+            if (!hasTs) {
+                firstTsNs = tsNs;
+                hasTs = true;
+            }
+            lastTsNs = tsNs;
+        }
 
-        if (type == 'R' && len >= 39) {
+        if (type == 'R') {
+            if (len < 39) throw std::runtime_error("short ITCH 5.0 'R' message");
             const uint16_t locate = be16(msg + 1);
-            locateToSymbol[locate] = trimStock(msg + 11);
+            const std::string sym = trimStock(msg + 11);
+            locateToSymbol[locate] = sym;
+            if (!args.symbolFilter.empty() && sym == args.symbolFilter) {
+                filteredLocates.insert(locate);
+            }
             continue;
         }
 
-        if ((type == 'A' && len >= 36) || (type == 'F' && len >= 40)) {
+        if (type == 'A' || type == 'F') {
+            const uint16_t minLen = (type == 'F') ? 40 : 36;
+            if (len < minLen) {
+                throw std::runtime_error(std::string("short ITCH 5.0 '") + type + "' message");
+            }
             const uint16_t locate = be16(msg + 1);
             const std::string sym = trimStock(msg + 24);
             if (!locateToSymbol.contains(locate)) locateToSymbol[locate] = sym;
-            if (!args.symbolFilter.empty() && sym != args.symbolFilter) {
-                ++skipped;
-                continue;
+            if (!args.symbolFilter.empty()) {
+                if (sym != args.symbolFilter) {
+                    ++skipped;
+                    continue;
+                }
+                filteredLocates.insert(locate);
             }
             const uint64_t ref = be64(msg + 11);
+            if (liveOrders.contains(ref)) {
+                throw std::runtime_error("duplicate ITCH order_ref: " + std::to_string(ref));
+            }
             const char sideChar = static_cast<char>(msg[19]);
             const uint32_t shares = be32(msg + 20);
             const uint32_t price4 = be32(msg + 32);
             if ((sideChar != 'B' && sideChar != 'S') || shares == 0 ||
                 shares > static_cast<uint32_t>(std::numeric_limits<int>::max()) || price4 == 0) {
-                ++skipped;
-                continue;
+                throw std::runtime_error("invalid ITCH add fields for order_ref: " +
+                                         std::to_string(ref));
             }
             const OrderSide side = (sideChar == 'B') ? OrderSide::BUY : OrderSide::SELL;
             const Price pxTicks = static_cast<Price>(price4);
             const int qty = static_cast<int>(shares);
-            const int localId = nextLocalId++;
 
             OrderBook& book = getBook(locate);
+            if (wouldCrossDisplayed(book, side, pxTicks)) {
+                throw std::runtime_error(
+                    "crossing displayed ITCH add for order_ref " + std::to_string(ref) +
+                    " (simulated matching is disabled during historical reconstruction)");
+            }
+            const int localId = allocLocalId();
             Order o(localId, "", side, OrderType::LIMIT, TimeInForce::GTC, pxTicks, qty);
             auto res = book.addOrder(o);
-            if (res.ok() && book.hasOrder(localId)) {
-                liveOrders[ref] = LiveOrder{localId, locate, side, pxTicks, qty - res.filledQty};
+            if (!res.ok() || res.filledQty != 0 || !book.hasOrder(localId)) {
+                throw std::runtime_error("historical ITCH add failed or generated simulated fill for "
+                                         "order_ref: " +
+                                         std::to_string(ref));
             }
+            liveOrders.emplace(ref, LiveOrder{localId, locate, side, pxTicks, qty, tsNs});
             ++adds;
             ++bookOps;
             if (args.checkEvery > 0 && (bookOps % args.checkEvery) == 0) {
@@ -235,27 +319,47 @@ int main(int argc, char* argv[]) try {
             continue;
         }
 
-        if ((type == 'E' && len >= 31) || (type == 'C' && len >= 36) ||
-            (type == 'X' && len >= 23)) {
+        if (type == 'E' || type == 'C' || type == 'X') {
+            const uint16_t minLen = (type == 'C') ? 36 : (type == 'E' ? 31 : 23);
+            if (len < minLen) {
+                throw std::runtime_error(std::string("short ITCH 5.0 '") + type + "' message");
+            }
+            const uint16_t locate = be16(msg + 1);
             const uint64_t ref = be64(msg + 11);
             const uint32_t delta = be32(msg + 19);
             auto it = liveOrders.find(ref);
             if (it == liveOrders.end()) {
-                ++skipped;
-                continue;
+                if (!isTrackedLocate(locate)) {
+                    ++skipped;
+                    continue;
+                }
+                throw std::runtime_error("unknown ITCH order_ref on " + std::string(1, type) +
+                                         ": " + std::to_string(ref));
             }
             LiveOrder& lo = it->second;
+            if (delta == 0 || delta > static_cast<uint32_t>(lo.qty)) {
+                throw std::runtime_error("ITCH " + std::string(1, type) + " qty (" +
+                                         std::to_string(delta) + ") exceeds resting qty (" +
+                                         std::to_string(lo.qty) + ") for order_ref " +
+                                         std::to_string(ref));
+            }
             OrderBook& book = getBook(lo.locate);
-            const int reduce = static_cast<int>(
-                std::min<uint32_t>(delta, static_cast<uint32_t>(std::max(0, lo.qty))));
-            const int remaining = lo.qty - reduce;
-            if (remaining <= 0) {
-                (void)book.cancelOrder(lo.localId);
+            const int remaining = lo.qty - static_cast<int>(delta);
+            if (remaining == 0) {
+                auto res = book.cancelOrder(lo.localId);
+                if (!res.ok()) {
+                    throw std::runtime_error("failed to remove exhausted ITCH order_ref: " +
+                                             std::to_string(ref));
+                }
                 liveOrders.erase(it);
             } else {
-                if (book.modifyOrder(lo.localId, lo.priceTicks, remaining).ok()) {
-                    lo.qty = remaining;
+                auto res = book.modifyOrder(lo.localId, lo.priceTicks, remaining);
+                if (!res.ok() || res.filledQty != 0) {
+                    throw std::runtime_error("failed to reduce ITCH order_ref: " +
+                                             std::to_string(ref));
                 }
+                lo.qty = remaining;
+                lo.tsNs = tsNs;
             }
             if (type == 'X')
                 ++cancels;
@@ -269,16 +373,24 @@ int main(int argc, char* argv[]) try {
             continue;
         }
 
-        if (type == 'D' && len >= 19) {
+        if (type == 'D') {
+            if (len < 19) throw std::runtime_error("short ITCH 5.0 'D' message");
+            const uint16_t locate = be16(msg + 1);
             const uint64_t ref = be64(msg + 11);
             auto it = liveOrders.find(ref);
             if (it == liveOrders.end()) {
-                ++skipped;
-                continue;
+                if (!isTrackedLocate(locate)) {
+                    ++skipped;
+                    continue;
+                }
+                throw std::runtime_error("unknown ITCH order_ref on D: " + std::to_string(ref));
             }
             const LiveOrder lo = it->second;
             OrderBook& book = getBook(lo.locate);
-            (void)book.cancelOrder(lo.localId);
+            auto res = book.cancelOrder(lo.localId);
+            if (!res.ok()) {
+                throw std::runtime_error("failed to delete ITCH order_ref: " + std::to_string(ref));
+            }
             liveOrders.erase(it);
             ++deletes;
             ++bookOps;
@@ -289,33 +401,55 @@ int main(int argc, char* argv[]) try {
             continue;
         }
 
-        if (type == 'U' && len >= 35) {
+        if (type == 'U') {
+            if (len < 35) throw std::runtime_error("short ITCH 5.0 'U' message");
+            const uint16_t locate = be16(msg + 1);
             const uint64_t origRef = be64(msg + 11);
             const uint64_t newRef = be64(msg + 19);
             const uint32_t shares = be32(msg + 27);
             const uint32_t price4 = be32(msg + 31);
             auto it = liveOrders.find(origRef);
             if (it == liveOrders.end()) {
-                ++skipped;
-                continue;
+                if (!isTrackedLocate(locate)) {
+                    ++skipped;
+                    continue;
+                }
+                throw std::runtime_error("unknown original ITCH order_ref on U: " +
+                                         std::to_string(origRef));
             }
-            const LiveOrder oldOrder = it->second;
-            OrderBook& book = getBook(oldOrder.locate);
-            (void)book.cancelOrder(oldOrder.localId);
+            if (newRef != origRef && liveOrders.contains(newRef)) {
+                throw std::runtime_error("duplicate replacement ITCH order_ref: " +
+                                         std::to_string(newRef));
+            }
+            if (shares == 0 || shares > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
+                price4 == 0) {
+                throw std::runtime_error("invalid ITCH replace fields for order_ref: " +
+                                         std::to_string(newRef));
+            }
+            const LiveOrder prev = it->second;
+            OrderBook& book = getBook(prev.locate);
+            if (!book.cancelOrder(prev.localId).ok()) {
+                throw std::runtime_error("failed to cancel original order on U: " +
+                                         std::to_string(origRef));
+            }
             liveOrders.erase(it);
 
-            if (shares > 0 && shares <= static_cast<uint32_t>(std::numeric_limits<int>::max()) &&
-                price4 > 0) {
-                const int localId = nextLocalId++;
-                const Price pxTicks = static_cast<Price>(price4);
-                const int qty = static_cast<int>(shares);
-                Order o(localId, "", oldOrder.side, OrderType::LIMIT, TimeInForce::GTC, pxTicks, qty);
-                auto res = book.addOrder(o);
-                if (res.ok() && book.hasOrder(localId)) {
-                    liveOrders[newRef] = LiveOrder{localId, oldOrder.locate, oldOrder.side, pxTicks,
-                                                   qty - res.filledQty};
-                }
+            const Price pxTicks = static_cast<Price>(price4);
+            const int qty = static_cast<int>(shares);
+            if (wouldCrossDisplayed(book, prev.side, pxTicks)) {
+                throw std::runtime_error(
+                    "crossing displayed ITCH replace for order_ref " + std::to_string(newRef) +
+                    " (simulated matching is disabled during historical reconstruction)");
             }
+            const int localId = allocLocalId();
+            Order o(localId, "", prev.side, OrderType::LIMIT, TimeInForce::GTC, pxTicks, qty);
+            auto res = book.addOrder(o);
+            if (!res.ok() || res.filledQty != 0 || !book.hasOrder(localId)) {
+                throw std::runtime_error("historical ITCH replace failed or generated simulated "
+                                         "fill for order_ref: " +
+                                         std::to_string(newRef));
+            }
+            liveOrders.emplace(newRef, LiveOrder{localId, prev.locate, prev.side, pxTicks, qty, tsNs});
             ++replaces;
             ++bookOps;
             if (args.checkEvery > 0 && (bookOps % args.checkEvery) == 0) {
@@ -325,47 +459,54 @@ int main(int argc, char* argv[]) try {
             continue;
         }
 
+        // Non-book ITCH 5.0 messages (S, H, Y, L, V, W, K, J, h, P, Q, B, I, N, etc.)
         ++skipped;
     }
     const auto t1 = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t1 - t0).count();
 
-    for (const auto& [locate, book] : books) {
+    for (const auto& [locate, bookPtr] : books) {
         std::string err;
-        if (!book->checkInvariants(&err)) {
-            throw std::logic_error("final invariant failed for locate " + std::to_string(locate) +
+        if (!bookPtr->checkInvariants(&err)) {
+            throw std::logic_error("final invariant failure for locate " + std::to_string(locate) +
                                    ": " + err);
         }
     }
 
-    const double secs = std::chrono::duration<double>(t1 - t0).count();
     const double msgsPerSec = secs > 0.0 ? static_cast<double>(totalMsgs) / secs : 0.0;
-    const double nsPerMsg =
-        (totalMsgs > 0 && secs > 0.0) ? (secs * 1e9) / static_cast<double>(totalMsgs) : 0.0;
+    const double nsPerMsg = totalMsgs > 0 ? (secs * 1e9) / static_cast<double>(totalMsgs) : 0.0;
+    const double opsPerSec = secs > 0.0 ? static_cast<double>(bookOps) / secs : 0.0;
+    const double nsPerOp = bookOps > 0 ? (secs * 1e9) / static_cast<double>(bookOps) : 0.0;
 
     std::cout << "[itch] backend=" << args.backend << " messages=" << totalMsgs
               << " book_ops=" << bookOps << " adds=" << adds << " execs=" << execs
               << " cancels=" << cancels << " deletes=" << deletes << " replaces=" << replaces
               << " skipped=" << skipped << " books=" << books.size() << "\n";
-    std::cout << "[itch] elapsed=" << std::fixed << std::setprecision(6) << secs
-              << "s msgs/s=" << std::setprecision(1) << msgsPerSec
-              << " ns/msg=" << std::setprecision(1) << nsPerMsg << "\n";
+    std::cout << std::fixed << std::setprecision(6) << "[itch] elapsed=" << secs << "s"
+              << std::setprecision(1) << " book_ops/s=" << opsPerSec << " ns/book_op=" << nsPerOp
+              << " msgs/s=" << msgsPerSec << " ns/msg=" << nsPerMsg;
+    if (hasTs) {
+        std::cout << " ts_range_ns=" << firstTsNs << ".." << lastTsNs;
+    }
+    std::cout << "\n";
 
-    for (const auto& [locate, book] : books) {
+    for (const auto& [locate, bookPtr] : books) {
+        const auto symIt = locateToSymbol.find(locate);
         const std::string sym =
-            locateToSymbol.contains(locate) ? locateToSymbol[locate] : std::to_string(locate);
+            (symIt != locateToSymbol.end()) ? symIt->second : ("LOC" + std::to_string(locate));
         double bid = 0.0, ask = 0.0;
         int64_t bq = 0, aq = 0;
-        if (book->bestBidAsk(bid, bq, ask, aq)) {
-            std::cout << "[itch] symbol=" << sym << " orders=" << book->orderCount()
-                      << " bestBid=" << std::fixed << std::setprecision(4) << bid << " (" << bq
-                      << ") bestAsk=" << ask << " (" << aq << ")\n";
-        } else {
-            std::cout << "[itch] symbol=" << sym << " orders=" << book->orderCount()
-                      << " no full top-of-book\n";
-        }
+        const bool hasBid = bookPtr->bestBid(bid, bq);
+        const bool hasAsk = bookPtr->bestAsk(ask, aq);
+        std::cout << "[itch] symbol=" << sym << " orders=" << bookPtr->orderCount() << " bestBid="
+                  << (hasBid ? formatPrice(toTicks(bid, kItchTickScale), kItchTickScale, 4) : "NONE")
+                  << " (" << bq << ")"
+                  << " bestAsk="
+                  << (hasAsk ? formatPrice(toTicks(ask, kItchTickScale), kItchTickScale, 4) : "NONE")
+                  << " (" << aq << ")\n";
     }
     return 0;
 } catch (const std::exception& e) {
-    std::cerr << "itch_replay failed: " << e.what() << "\n";
-    return 2;
+    std::cerr << "[itch] error: " << e.what() << "\n";
+    return 1;
 }

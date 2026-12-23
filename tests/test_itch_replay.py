@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test for the C++ binary Nasdaq ITCH 5.0 replay tool."""
+"""End-to-end positive and negative tests for the C++ binary Nasdaq ITCH 5.0 replay tool."""
 
 import pathlib
 import struct
@@ -20,22 +20,21 @@ def pad8(sym: str) -> bytes:
     return sym.encode("ascii").ljust(8, b" ")[:8]
 
 
-def msg_stock_directory(locate: int, sym: str) -> bytes:
-    # R: 1 + 2 + 2 + 6 + 8 + 20 = 39 bytes
-    return frame(b"R" + struct.pack(">HH", locate, 0) + ts6(1000) + pad8(sym) + b"\x00" * 20)
+def msg_stock_directory(locate: int, sym: str, ts_ns: int = 1000) -> bytes:
+    return frame(b"R" + struct.pack(">HH", locate, 0) + ts6(ts_ns) + pad8(sym) + b"\x00" * 20)
 
 
-def msg_system_event(code: bytes = b"O") -> bytes:
-    # S: 1 + 2 + 2 + 6 + 1 = 12 bytes (should be cleanly skipped)
-    return frame(b"S" + struct.pack(">HH", 0, 0) + ts6(500) + code)
+def msg_system_event(code: bytes = b"O", ts_ns: int = 500) -> bytes:
+    return frame(b"S" + struct.pack(">HH", 0, 0) + ts6(ts_ns) + code)
 
 
-def msg_add(locate: int, ref: int, side: bytes, shares: int, sym: str, price4: int) -> bytes:
-    # A: 1 + 2 + 2 + 6 + 8 + 1 + 4 + 8 + 4 = 36 bytes
+def msg_add(
+    locate: int, ref: int, side: bytes, shares: int, sym: str, price4: int, ts_ns: int = 2000
+) -> bytes:
     return frame(
         b"A"
         + struct.pack(">HH", locate, 0)
-        + ts6(2000)
+        + ts6(ts_ns)
         + struct.pack(">Q", ref)
         + side
         + struct.pack(">I", shares)
@@ -44,12 +43,20 @@ def msg_add(locate: int, ref: int, side: bytes, shares: int, sym: str, price4: i
     )
 
 
-def msg_add_mpid(locate: int, ref: int, side: bytes, shares: int, sym: str, price4: int, mpid: bytes) -> bytes:
-    # F: 36 + 4 = 40 bytes
+def msg_add_mpid(
+    locate: int,
+    ref: int,
+    side: bytes,
+    shares: int,
+    sym: str,
+    price4: int,
+    mpid: bytes,
+    ts_ns: int = 2500,
+) -> bytes:
     return frame(
         b"F"
         + struct.pack(">HH", locate, 0)
-        + ts6(2500)
+        + ts6(ts_ns)
         + struct.pack(">Q", ref)
         + side
         + struct.pack(">I", shares)
@@ -59,42 +66,49 @@ def msg_add_mpid(locate: int, ref: int, side: bytes, shares: int, sym: str, pric
     )
 
 
-def msg_exec(locate: int, ref: int, shares: int, match_num: int) -> bytes:
-    # E: 1 + 2 + 2 + 6 + 8 + 4 + 8 = 31 bytes
+def msg_exec(locate: int, ref: int, shares: int, match_num: int, ts_ns: int = 3000) -> bytes:
     return frame(
-        b"E" + struct.pack(">HH", locate, 0) + ts6(3000) + struct.pack(">QIQ", ref, shares, match_num)
+        b"E" + struct.pack(">HH", locate, 0) + ts6(ts_ns) + struct.pack(">QIQ", ref, shares, match_num)
     )
 
 
-def msg_exec_price(locate: int, ref: int, shares: int, match_num: int, price4: int) -> bytes:
-    # C: 31 + 1 + 4 = 36 bytes
+def msg_exec_price(
+    locate: int, ref: int, shares: int, match_num: int, price4: int, ts_ns: int = 3500
+) -> bytes:
     return frame(
         b"C"
         + struct.pack(">HH", locate, 0)
-        + ts6(3500)
+        + ts6(ts_ns)
         + struct.pack(">QIQ", ref, shares, match_num)
         + b"Y"
         + struct.pack(">I", price4)
     )
 
 
-def msg_cancel(locate: int, ref: int, shares: int) -> bytes:
-    # X: 1 + 2 + 2 + 6 + 8 + 4 = 23 bytes
-    return frame(b"X" + struct.pack(">HH", locate, 0) + ts6(4000) + struct.pack(">QI", ref, shares))
+def msg_cancel(locate: int, ref: int, shares: int, ts_ns: int = 4000) -> bytes:
+    return frame(b"X" + struct.pack(">HH", locate, 0) + ts6(ts_ns) + struct.pack(">QI", ref, shares))
 
 
-def msg_delete(locate: int, ref: int) -> bytes:
-    # D: 1 + 2 + 2 + 6 + 8 = 19 bytes
-    return frame(b"D" + struct.pack(">HH", locate, 0) + ts6(4500) + struct.pack(">Q", ref))
+def msg_delete(locate: int, ref: int, ts_ns: int = 4500) -> bytes:
+    return frame(b"D" + struct.pack(">HH", locate, 0) + ts6(ts_ns) + struct.pack(">Q", ref))
 
 
-def msg_replace(locate: int, old_ref: int, new_ref: int, shares: int, price4: int) -> bytes:
-    # U: 1 + 2 + 2 + 6 + 8 + 8 + 4 + 4 = 35 bytes
+def msg_replace(
+    locate: int, old_ref: int, new_ref: int, shares: int, price4: int, ts_ns: int = 5000
+) -> bytes:
     return frame(
         b"U"
         + struct.pack(">HH", locate, 0)
-        + ts6(5000)
+        + ts6(ts_ns)
         + struct.pack(">QQII", old_ref, new_ref, shares, price4)
+    )
+
+
+def expect_failure(binary: str, path: pathlib.Path, extra_args: list[str], expected_substr: str) -> None:
+    res = subprocess.run([binary, str(path), *extra_args], capture_output=True, text=True)
+    assert res.returncode != 0, f"expected failure ({expected_substr}), got rc=0 stdout={res.stdout}"
+    assert expected_substr in res.stderr, (
+        f"expected {expected_substr!r} in stderr, got: {res.stderr!r}"
     )
 
 
@@ -104,30 +118,28 @@ def main() -> int:
         return 2
     binary = sys.argv[1]
 
-    # Build a synthetic ITCH 5.0 stream covering R, S, A, F, E, C, X, D, U
-    # across two symbols (AAPL locate=1, MSFT locate=2) with 64-bit order refs.
+    # 1. Valid multi-symbol stream covering S, R, A, F, E, C, X, D, U with 64-bit refs.
     stream = b"".join(
         [
-            msg_system_event(b"O"),
-            msg_stock_directory(1, "AAPL"),
-            msg_stock_directory(2, "MSFT"),
-            # AAPL:
-            msg_add(1, 10**12 + 1, b"B", 100, "AAPL", 1502500),  # bid 150.25 x 100
-            msg_add_mpid(1, 10**12 + 2, b"S", 200, "AAPL", 1505000, b"NSDQ"),  # ask 150.50 x 200
-            msg_exec(1, 10**12 + 2, 40, 1),  # ask -> 160
-            msg_exec_price(1, 10**12 + 2, 10, 2, 1505000),  # ask -> 150
-            msg_cancel(1, 10**12 + 1, 25),  # bid -> 75
-            msg_add(1, 10**12 + 3, b"B", 50, "AAPL", 1503000),  # new best bid 150.30 x 50
-            msg_delete(1, 10**12 + 3),  # deleted -> best bid back to 150.25 x 75
-            msg_replace(1, 10**12 + 1, 10**12 + 4, 80, 1503500),  # bid moved to 150.35 x 80
-            # MSFT (should be ignored when --symbol AAPL is passed):
-            msg_add(2, 20**12 + 1, b"B", 500, "MSFT", 3000000),
-            msg_add(2, 20**12 + 2, b"S", 500, "MSFT", 3010000),
+            msg_system_event(b"O", ts_ns=500),
+            msg_stock_directory(1, "AAPL", ts_ns=1000),
+            msg_stock_directory(2, "MSFT", ts_ns=1100),
+            msg_add(1, 10**12 + 1, b"B", 100, "AAPL", 1502500, ts_ns=2000),
+            msg_add_mpid(1, 10**12 + 2, b"S", 200, "AAPL", 1505000, b"NSDQ", ts_ns=2500),
+            msg_exec(1, 10**12 + 2, 40, 1, ts_ns=3000),
+            msg_exec_price(1, 10**12 + 2, 10, 2, 1505000, ts_ns=3500),
+            msg_cancel(1, 10**12 + 1, 25, ts_ns=4000),
+            msg_add(1, 10**12 + 3, b"B", 50, "AAPL", 1503000, ts_ns=4200),
+            msg_delete(1, 10**12 + 3, ts_ns=4500),
+            msg_replace(1, 10**12 + 1, 10**12 + 4, 80, 1503500, ts_ns=5000),
+            msg_add(2, 20**12 + 1, b"B", 500, "MSFT", 3000000, ts_ns=6000),
+            msg_add(2, 20**12 + 2, b"S", 500, "MSFT", 3010000, ts_ns=6500),
         ]
     )
 
     with tempfile.TemporaryDirectory() as td:
-        itch_path = pathlib.Path(td) / "sample.itch"
+        tmp = pathlib.Path(td)
+        itch_path = tmp / "sample.itch"
         itch_path.write_bytes(stream)
 
         for backend in ("map", "flat", "ladder"):
@@ -146,9 +158,9 @@ def main() -> int:
             res = subprocess.run(cmd, capture_output=True, text=True, check=True)
             out = res.stdout
             assert "messages=13 book_ops=8 adds=3 execs=2 cancels=1 deletes=1 replaces=1" in out, out
+            assert "book_ops/s=" in out and "ts_range_ns=500..6500" in out, out
             assert "symbol=AAPL orders=2 bestBid=150.3500 (80) bestAsk=150.5000 (150)" in out, out
 
-        # Unfiltered replay should build both AAPL and MSFT books cleanly.
         res_all = subprocess.run(
             [binary, str(itch_path), "--backend", "flat", "--check-invariants-every", "1"],
             capture_output=True,
@@ -159,6 +171,50 @@ def main() -> int:
         assert "symbol=MSFT orders=2 bestBid=300.0000 (500) bestAsk=301.0000 (500)" in res_all.stdout, (
             res_all.stdout
         )
+
+        # 2. Negative tests: all 6 corruption / semantic failure cases must exit non-zero.
+        # (a) Truncated 1-byte frame header at EOF
+        bad_trunc = tmp / "truncated_header.itch"
+        bad_trunc.write_bytes(msg_system_event(b"O") + b"\x00")
+        expect_failure(binary, bad_trunc, [], "truncated ITCH 5.0 frame header")
+
+        # (b) Zero-length frame followed by another message
+        bad_zero = tmp / "zero_frame.itch"
+        bad_zero.write_bytes(b"\x00\x00" + msg_system_event(b"O"))
+        expect_failure(binary, bad_zero, [], "zero-length ITCH 5.0 frame")
+
+        # (c) Execution larger than resting quantity
+        bad_overexec = tmp / "overexec.itch"
+        bad_overexec.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"B", 50, "AAPL", 1500000)
+            + msg_exec(1, 1001, 60, 1)
+        )
+        expect_failure(binary, bad_overexec, [], "exceeds resting qty")
+
+        # (d) Duplicate exchange order reference
+        bad_dup = tmp / "dup_ref.itch"
+        bad_dup.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"B", 50, "AAPL", 1500000)
+            + msg_add(1, 1001, b"B", 25, "AAPL", 1500100)
+        )
+        expect_failure(binary, bad_dup, [], "duplicate ITCH order_ref")
+
+        # (e) Unknown execution reference
+        bad_unknown = tmp / "unknown_ref.itch"
+        bad_unknown.write_bytes(msg_stock_directory(1, "AAPL") + msg_exec(1, 9999, 10, 1))
+        expect_failure(binary, bad_unknown, ["--symbol", "AAPL"], "unknown ITCH order_ref")
+
+        # (f) Crossing displayed-order addition (must not simulate matching)
+        bad_cross = tmp / "crossing_add.itch"
+        bad_cross.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"S", 100, "AAPL", 1500000)
+            + msg_add(1, 1002, b"B", 100, "AAPL", 1500000)
+        )
+        expect_failure(binary, bad_cross, [], "crossing displayed ITCH add")
+
     return 0
 
 
