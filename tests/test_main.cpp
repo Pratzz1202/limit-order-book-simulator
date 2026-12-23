@@ -2,6 +2,7 @@
 #include "app/engine.h"
 #include "domain/book_events.h"
 #include "domain/price_format.h"
+#include "runtime/sharded_runner.h"
 #include "runtime/spsc_queue.h"
 #include <fstream>
 #include <iostream>
@@ -1330,6 +1331,56 @@ TEST_CASE(test_parser_zero_alloc_parity_human_and_compact) {
     REQUIRE(h.event.order.pegType == c.event.order.pegType);
     REQUIRE_EQ(h.event.order.pegOffsetTicks, c.event.order.pegOffsetTicks);
     REQUIRE_EQ(h.event.order.owner, c.event.order.owner);
+}
+
+TEST_CASE(test_spsc_queue_multithreaded_wraparound_stress) {
+    // Small power-of-two ring buffer forces thousands of wraparounds and
+    // cached-index refreshes across producer and consumer threads.
+    SpscQueue<uint64_t> q(64);
+    constexpr uint64_t kCount = 200000;
+    std::thread producer([&] {
+        for (uint64_t i = 0; i < kCount; ++i) {
+            while (!q.tryPush(uint64_t(i))) std::this_thread::yield();
+        }
+        q.close();
+    });
+    uint64_t expected = 0;
+    uint64_t val = 0;
+    bool ok = true;
+    while (true) {
+        const bool closed = q.closed();
+        if (q.tryPop(val)) {
+            if (val != expected++) ok = false;
+        } else if (closed) {
+            break;
+        }
+    }
+    producer.join();
+    REQUIRE(ok);
+    REQUIRE_EQ(expected, kCount);
+}
+
+TEST_CASE(test_sharded_runner_distinct_symbols_under_drop_on_overload) {
+    std::ostringstream feed;
+    constexpr size_t kSymbols = 500;
+    for (size_t i = 0; i < kSymbols; ++i) {
+        feed << "A,09:30:00," << (i + 1) << ",BUY,100.00,10,GTC,SYM" << i << "\n";
+    }
+    std::istringstream in(feed.str());
+    Args args;
+    args.threads = 2;
+    args.queueCapacity = 4;
+    args.queuePolicy = "drop";
+    args.tradesCsv.clear();
+    args.quotesCsv.clear();
+    args.eventsCsv.clear();
+    args.latencyCsv.clear();
+    EngineConfig cfg;
+    RiskConfig risk;
+    RunSummary summary;
+    const int rc = runSharded(in, args, cfg, risk, {}, false, -1, false, &summary);
+    REQUIRE_EQ(rc, 0);
+    REQUIRE_EQ(summary.distinctSymbols, kSymbols);
 }
 
 int main() {

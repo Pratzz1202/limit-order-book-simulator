@@ -13,9 +13,12 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 std::string addSuffixPath(const std::string& path, const std::string& suffix) {
@@ -28,9 +31,14 @@ std::string addSuffixPath(const std::string& path, const std::string& suffix) {
     return path + suffix;
 }
 
-static size_t shardForSymbol(const std::string& symbol, size_t shards) {
+struct TransparentSymbolHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+};
+
+static size_t shardForSymbol(std::string_view symbol, size_t shards) {
     if (shards == 0) return 0;
-    return std::hash<std::string>{}(symbol) % shards;
+    return std::hash<std::string_view>{}(symbol) % shards;
 }
 
 enum class QueuePolicy { BLOCK, DROP, THROTTLE };
@@ -235,6 +243,8 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
     uint64_t throttled = 0;
     std::string line;
     uint64_t parseRejects = 0;
+    std::unordered_set<std::string, TransparentSymbolHash, std::equal_to<>> symbolsSeen;
+    std::string lastSymbol;
     auto start = std::chrono::steady_clock::now();
     while (!failed.load() && std::getline(fin, line)) {
         auto parsed = parser.parseLine(line, ++seq, cfg.defaultSymbol);
@@ -256,6 +266,12 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         }
         EngineEvent ev = std::move(parsed.event);
         if (ev.symbol.empty()) ev.symbol = cfg.defaultSymbol;
+        if (ev.symbol != lastSymbol) {
+            if (!symbolsSeen.contains(std::string_view(ev.symbol))) {
+                symbolsSeen.emplace(ev.symbol);
+            }
+            lastSymbol = ev.symbol;
+        }
         size_t idx = shardForSymbol(ev.symbol, args.threads);
         ++workers[idx]->eventsRouted;
         auto& q = *workers[idx]->queue;
@@ -300,11 +316,10 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
 
     // Idle workers and uneven symbol volume limit parallel speedup.
     size_t busyShards = 0;
-    size_t distinctSymbols = 0;
     for (const auto& w : workers) {
         if (w->eventsRouted > 0) ++busyShards;
-        distinctSymbols += w->engine->symbolCount();
     }
+    const size_t distinctSymbols = symbolsSeen.size();
     if (busyShards < args.threads) {
         std::cerr << "[shard] warning: " << busyShards << " of " << args.threads
                   << " worker threads received events (" << distinctSymbols << " distinct symbol"
