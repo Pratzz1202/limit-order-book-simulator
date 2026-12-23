@@ -215,6 +215,72 @@ def main() -> int:
         )
         expect_failure(binary, bad_cross, [], "crossing displayed ITCH add")
 
+        # (g) Inconsistent stock_locate on E, C, X, D, U (with and without --symbol filter)
+        bad_loc_exec = tmp / "bad_locate_exec.itch"
+        bad_loc_exec.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_stock_directory(2, "MSFT")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + msg_exec(2, 1001, 20, 1)
+        )
+        expect_failure(binary, bad_loc_exec, [], "stock_locate mismatch")
+        expect_failure(binary, bad_loc_exec, ["--symbol", "AAPL"], "stock_locate mismatch")
+
+        bad_loc_del = tmp / "bad_locate_del.itch"
+        bad_loc_del.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_stock_directory(2, "MSFT")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + msg_delete(2, 1001)
+        )
+        expect_failure(binary, bad_loc_del, ["--symbol", "AAPL"], "stock_locate mismatch")
+
+        bad_loc_rep = tmp / "bad_locate_rep.itch"
+        bad_loc_rep.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_stock_directory(2, "MSFT")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + msg_replace(2, 1001, 1002, 50, 1500100)
+        )
+        expect_failure(binary, bad_loc_rep, ["--symbol", "AAPL"], "stock_locate mismatch")
+
+        # (h) Add (A / F) with symbol contradicting R stock directory
+        bad_sym_add = tmp / "bad_sym_add.itch"
+        bad_sym_add.write_bytes(
+            msg_stock_directory(1, "AAPL") + msg_add(1, 1001, b"B", 100, "MSFT", 1500000)
+        )
+        expect_failure(binary, bad_sym_add, [], "stock symbol mismatch")
+        expect_failure(binary, bad_sym_add, ["--symbol", "AAPL"], "stock symbol mismatch")
+
+        # (i) Replace (U) reusing original order_ref (new_order_ref == orig_order_ref)
+        bad_self_rep = tmp / "bad_self_replace.itch"
+        bad_self_rep.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + msg_replace(1, 1001, 1001, 50, 1500100)
+        )
+        expect_failure(binary, bad_self_rep, [], "reuses original order_ref")
+
+        # (j) Timestamp outside the 24-hour trading day (>= 86,400,000,000,000 ns)
+        bad_ts = tmp / "bad_ts.itch"
+        bad_ts.write_bytes(msg_system_event(b"O", ts_ns=86_400_000_000_000))
+        expect_failure(binary, bad_ts, [], "timestamp outside trading day")
+
+        # (k) Oversized fixed-length ITCH message (extra trailing byte on 'A' and 'E')
+        bad_oversized_add = tmp / "bad_oversized_add.itch"
+        raw_add = msg_add(1, 1001, b"B", 100, "AAPL", 1500000)[2:] + b"\x00"
+        bad_oversized_add.write_bytes(msg_stock_directory(1, "AAPL") + frame(raw_add))
+        expect_failure(binary, bad_oversized_add, [], "invalid ITCH 5.0 'A' message length")
+
+        bad_oversized_exec = tmp / "bad_oversized_exec.itch"
+        raw_exec = msg_exec(1, 1001, 10, 1)[2:] + b"\x00"
+        bad_oversized_exec.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + frame(raw_exec)
+        )
+        expect_failure(binary, bad_oversized_exec, [], "invalid ITCH 5.0 'E' message length")
+
     return 0
 
 

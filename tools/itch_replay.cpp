@@ -5,8 +5,10 @@
 //
 // Historical reconstruction semantics (strict by default):
 //   - Fails loudly on truncated frame headers, zero-length frames, truncated
-//     payloads, short message bodies, duplicate order references, unknown
-//     execution/cancel/delete/replace references, and over-executions/cancels.
+//     payloads, invalid (undersized or oversized) fixed-length message bodies,
+//     out-of-day timestamps (>= 24h in ns), inconsistent stock_locate or
+//     directory stock symbols, duplicate or self-replacing order references,
+//     unknown execution/cancel/delete/replace references, and over-executions/cancels.
 //   - Rejects crossing displayed-order additions/replacements rather than
 //     generating simulated matches: executions come exclusively from exchange
 //     E/C messages.
@@ -54,6 +56,23 @@ std::string trimStock(const uint8_t* p) {
     while (len > 0 && p[len - 1] == ' ') --len;
     return std::string(reinterpret_cast<const char*>(p), len);
 }
+
+uint16_t expectedFixedLength(char type) {
+    switch (type) {
+    case 'S': return 12;
+    case 'R': return 39;
+    case 'A': return 36;
+    case 'F': return 40;
+    case 'E': return 31;
+    case 'C': return 36;
+    case 'X': return 23;
+    case 'D': return 19;
+    case 'U': return 35;
+    default: return 0;
+    }
+}
+
+constexpr uint64_t kNsPerDay = 86'400'000'000'000ULL;
 
 struct Args {
     std::string inputPath;
@@ -243,9 +262,19 @@ int main(int argc, char* argv[]) try {
     while ((!args.limit || totalMsgs < args.limit) && reader.next(msg, len)) {
         ++totalMsgs;
         const char type = static_cast<char>(msg[0]);
+        const uint16_t wantLen = expectedFixedLength(type);
+        if (wantLen != 0 && len != wantLen) {
+            throw std::runtime_error(std::string("invalid ITCH 5.0 '") + type +
+                                     "' message length: got " + std::to_string(len) +
+                                     ", expected " + std::to_string(wantLen));
+        }
         uint64_t tsNs = 0;
         if (len >= 11) {
             tsNs = be48(msg + 5);
+            if (tsNs >= kNsPerDay) {
+                throw std::runtime_error("ITCH 5.0 timestamp outside trading day: " +
+                                         std::to_string(tsNs) + " ns");
+            }
             if (!hasTs) {
                 firstTsNs = tsNs;
                 hasTs = true;
@@ -254,10 +283,14 @@ int main(int argc, char* argv[]) try {
         }
 
         if (type == 'R') {
-            if (len < 39) throw std::runtime_error("short ITCH 5.0 'R' message");
             const uint16_t locate = be16(msg + 1);
             const std::string sym = trimStock(msg + 11);
-            locateToSymbol[locate] = sym;
+            auto [it, inserted] = locateToSymbol.emplace(locate, sym);
+            if (!inserted && it->second != sym) {
+                throw std::runtime_error("conflicting ITCH 'R' stock directory symbol ('" + sym +
+                                         "' vs '" + it->second + "') for stock_locate " +
+                                         std::to_string(locate));
+            }
             if (!args.symbolFilter.empty() && sym == args.symbolFilter) {
                 filteredLocates.insert(locate);
             }
@@ -265,13 +298,19 @@ int main(int argc, char* argv[]) try {
         }
 
         if (type == 'A' || type == 'F') {
-            const uint16_t minLen = (type == 'F') ? 40 : 36;
-            if (len < minLen) {
-                throw std::runtime_error(std::string("short ITCH 5.0 '") + type + "' message");
-            }
             const uint16_t locate = be16(msg + 1);
             const std::string sym = trimStock(msg + 24);
-            if (!locateToSymbol.contains(locate)) locateToSymbol[locate] = sym;
+            auto symIt = locateToSymbol.find(locate);
+            if (symIt != locateToSymbol.end()) {
+                if (symIt->second != sym) {
+                    throw std::runtime_error("ITCH '" + std::string(1, type) +
+                                             "' stock symbol mismatch ('" + sym +
+                                             "' vs directory '" + symIt->second +
+                                             "') for stock_locate " + std::to_string(locate));
+                }
+            } else {
+                locateToSymbol.emplace(locate, sym);
+            }
             if (!args.symbolFilter.empty()) {
                 if (sym != args.symbolFilter) {
                     ++skipped;
@@ -320,10 +359,6 @@ int main(int argc, char* argv[]) try {
         }
 
         if (type == 'E' || type == 'C' || type == 'X') {
-            const uint16_t minLen = (type == 'C') ? 36 : (type == 'E' ? 31 : 23);
-            if (len < minLen) {
-                throw std::runtime_error(std::string("short ITCH 5.0 '") + type + "' message");
-            }
             const uint16_t locate = be16(msg + 1);
             const uint64_t ref = be64(msg + 11);
             const uint32_t delta = be32(msg + 19);
@@ -337,6 +372,12 @@ int main(int argc, char* argv[]) try {
                                          ": " + std::to_string(ref));
             }
             LiveOrder& lo = it->second;
+            if (lo.locate != locate) {
+                throw std::runtime_error("ITCH " + std::string(1, type) +
+                                         " stock_locate mismatch (" + std::to_string(locate) +
+                                         " vs resting " + std::to_string(lo.locate) +
+                                         ") for order_ref " + std::to_string(ref));
+            }
             if (delta == 0 || delta > static_cast<uint32_t>(lo.qty)) {
                 throw std::runtime_error("ITCH " + std::string(1, type) + " qty (" +
                                          std::to_string(delta) + ") exceeds resting qty (" +
@@ -374,7 +415,6 @@ int main(int argc, char* argv[]) try {
         }
 
         if (type == 'D') {
-            if (len < 19) throw std::runtime_error("short ITCH 5.0 'D' message");
             const uint16_t locate = be16(msg + 1);
             const uint64_t ref = be64(msg + 11);
             auto it = liveOrders.find(ref);
@@ -386,6 +426,12 @@ int main(int argc, char* argv[]) try {
                 throw std::runtime_error("unknown ITCH order_ref on D: " + std::to_string(ref));
             }
             const LiveOrder lo = it->second;
+            if (lo.locate != locate) {
+                throw std::runtime_error("ITCH D stock_locate mismatch (" +
+                                         std::to_string(locate) + " vs resting " +
+                                         std::to_string(lo.locate) + ") for order_ref " +
+                                         std::to_string(ref));
+            }
             OrderBook& book = getBook(lo.locate);
             auto res = book.cancelOrder(lo.localId);
             if (!res.ok()) {
@@ -402,7 +448,6 @@ int main(int argc, char* argv[]) try {
         }
 
         if (type == 'U') {
-            if (len < 35) throw std::runtime_error("short ITCH 5.0 'U' message");
             const uint16_t locate = be16(msg + 1);
             const uint64_t origRef = be64(msg + 11);
             const uint64_t newRef = be64(msg + 19);
@@ -417,7 +462,18 @@ int main(int argc, char* argv[]) try {
                 throw std::runtime_error("unknown original ITCH order_ref on U: " +
                                          std::to_string(origRef));
             }
-            if (newRef != origRef && liveOrders.contains(newRef)) {
+            const LiveOrder prev = it->second;
+            if (prev.locate != locate) {
+                throw std::runtime_error("ITCH U stock_locate mismatch (" +
+                                         std::to_string(locate) + " vs resting " +
+                                         std::to_string(prev.locate) + ") for order_ref " +
+                                         std::to_string(origRef));
+            }
+            if (newRef == origRef) {
+                throw std::runtime_error("ITCH 'U' reuses original order_ref: " +
+                                         std::to_string(origRef));
+            }
+            if (liveOrders.contains(newRef)) {
                 throw std::runtime_error("duplicate replacement ITCH order_ref: " +
                                          std::to_string(newRef));
             }
@@ -426,7 +482,6 @@ int main(int argc, char* argv[]) try {
                 throw std::runtime_error("invalid ITCH replace fields for order_ref: " +
                                          std::to_string(newRef));
             }
-            const LiveOrder prev = it->second;
             OrderBook& book = getBook(prev.locate);
             if (!book.cancelOrder(prev.localId).ok()) {
                 throw std::runtime_error("failed to cancel original order on U: " +
