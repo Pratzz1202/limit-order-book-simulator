@@ -1374,6 +1374,43 @@ TEST_CASE(test_checkpoint_save_works_when_driven_via_process_event) {
     REQUIRE(restored->findBook("DEFAULT")->hasOrder(2));
 }
 
+TEST_CASE(test_mixed_process_event_sparse_seq_and_process_line_monotonic) {
+    const std::string evPath1 = "test_seq_monotonic_1.csv";
+    const std::string evPath2 = "test_seq_monotonic_2.csv";
+    std::remove(evPath1.c_str());
+    std::remove(evPath2.c_str());
+
+    EngineConfig cfg;
+    RiskConfig risk;
+    std::string image;
+    {
+        MatchingEngine engine(cfg, risk);
+        engine.setEventsCsvPath(evPath1);
+        EventParser parser(cfg.tickScale);
+        auto parsed = parser.parseLine("09:30:00 LIMIT BUY 100.00 10 id=1", 100, cfg.defaultSymbol);
+        REQUIRE(parsed.ok);
+        REQUIRE(engine.processEvent(parsed.event).status == EventStatus::ACK);
+        // Subsequent processLine() must advance past 100 (emitting 101, never 2).
+        REQUIRE(engine.processLine("09:30:01 LIMIT SELL 101.00 5 id=2").status == EventStatus::ACK);
+        image = Checkpoint::save(engine);
+    }
+    auto lines1 = readLines(evPath1);
+    std::remove(evPath1.c_str());
+    REQUIRE_EQ(lines1.size(), size_t(3)); // header + 2 events
+    REQUIRE_EQ(splitCsv(lines1[1])[0], std::string("100"));
+    REQUIRE_EQ(splitCsv(lines1[2])[0], std::string("101"));
+
+    {
+        auto restored = Checkpoint::load(image, cfg, risk);
+        restored->setEventsCsvPath(evPath2);
+        REQUIRE(restored->processLine("09:30:02 LIMIT BUY 99.50 3 id=3").status == EventStatus::ACK);
+    }
+    auto lines2 = readLines(evPath2);
+    std::remove(evPath2.c_str());
+    REQUIRE_EQ(lines2.size(), size_t(2)); // header + 1 event
+    REQUIRE_EQ(splitCsv(lines2[1])[0], std::string("102"));
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;
