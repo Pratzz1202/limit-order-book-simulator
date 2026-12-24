@@ -28,7 +28,9 @@ bool AsyncCsvWriter::open(const std::string& path, const std::string& header) {
     ring_.assign(cap, std::string());
     mask_ = cap - 1;
     head_.store(0, std::memory_order_relaxed);
+    cachedTail_ = 0;
     tail_.store(0, std::memory_order_relaxed);
+    cachedHead_ = 0;
     stop_.store(false, std::memory_order_relaxed);
     flushReq_.store(0, std::memory_order_relaxed);
     flushAck_.store(0, std::memory_order_relaxed);
@@ -45,10 +47,12 @@ bool AsyncCsvWriter::isOpen() const {
 void AsyncCsvWriter::writeLine(const std::string& line) {
     if (!opened_.load(std::memory_order_acquire)) return;
     for (;;) {
-        size_t tail = tail_.load(std::memory_order_relaxed);
-        size_t next = (tail + 1) & mask_;
-        size_t head = head_.load(std::memory_order_acquire);
-        if (next != head) {
+        const size_t tail = tail_.load(std::memory_order_relaxed);
+        const size_t next = (tail + 1) & mask_;
+        if (next == cachedHead_) {
+            cachedHead_ = head_.load(std::memory_order_acquire);
+        }
+        if (next != cachedHead_) {
             ring_[tail].assign(line); // reuses the slot's existing capacity
             tail_.store(next, std::memory_order_release);
             return;
@@ -76,22 +80,35 @@ void AsyncCsvWriter::close() {
 }
 
 void AsyncCsvWriter::workerLoop() {
-    for (;;) {
-        size_t head = head_.load(std::memory_order_relaxed);
-        size_t tail = tail_.load(std::memory_order_acquire);
+    constexpr unsigned kYieldSpins = 64;
+    unsigned idleSpins = 0;
 
-        if (head == tail) {
+    for (;;) {
+        const size_t head = head_.load(std::memory_order_relaxed);
+        if (head == cachedTail_) {
+            cachedTail_ = tail_.load(std::memory_order_acquire);
+        }
+
+        if (head == cachedTail_) {
             if (stop_.load(std::memory_order_acquire)) break;
-            uint64_t req = flushReq_.load(std::memory_order_acquire);
-            uint64_t ack = flushAck_.load(std::memory_order_relaxed);
+            const uint64_t req = flushReq_.load(std::memory_order_acquire);
+            const uint64_t ack = flushAck_.load(std::memory_order_relaxed);
             if (req > ack && head == tail_.load(std::memory_order_acquire)) {
                 sink_.flush();
                 flushAck_.store(req, std::memory_order_release);
+                idleSpins = 0;
+                continue;
             }
-            std::this_thread::yield();
+            if (idleSpins < kYieldSpins) {
+                ++idleSpins;
+                std::this_thread::yield();
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
             continue;
         }
 
+        idleSpins = 0;
         // Reuse each slot’s capacity after the writer consumes its line.
         sink_.writeLine(ring_[head]);
         ring_[head].clear();
@@ -100,8 +117,8 @@ void AsyncCsvWriter::workerLoop() {
 
     // Drain any remaining items before exit
     while (true) {
-        size_t head = head_.load(std::memory_order_relaxed);
-        size_t tail = tail_.load(std::memory_order_acquire);
+        const size_t head = head_.load(std::memory_order_relaxed);
+        const size_t tail = tail_.load(std::memory_order_acquire);
         if (head == tail) break;
         sink_.writeLine(ring_[head]);
         ring_[head].clear();

@@ -22,15 +22,20 @@ public:
         ring_.resize(rounded);
         mask_ = rounded - 1;
         head_.store(0, std::memory_order_relaxed);
+        cachedTail_ = 0;
         tail_.store(0, std::memory_order_relaxed);
+        cachedHead_ = 0;
         closed_.store(false, std::memory_order_relaxed);
     }
 
     bool tryPush(T&& item) {
         if (closed_.load(std::memory_order_relaxed)) return false;
-        size_t head = head_.load(std::memory_order_relaxed);
-        size_t next = (head + 1) & mask_;
-        if (next == tail_.load(std::memory_order_acquire)) return false;
+        const size_t head = head_.load(std::memory_order_relaxed);
+        const size_t next = (head + 1) & mask_;
+        if (next == cachedTail_) {
+            cachedTail_ = tail_.load(std::memory_order_acquire);
+            if (next == cachedTail_) return false;
+        }
         ring_[head] = std::move(item);
         head_.store(next, std::memory_order_release);
         return true;
@@ -38,17 +43,23 @@ public:
 
     bool tryPush(const T& item) {
         if (closed_.load(std::memory_order_relaxed)) return false;
-        size_t head = head_.load(std::memory_order_relaxed);
-        size_t next = (head + 1) & mask_;
-        if (next == tail_.load(std::memory_order_acquire)) return false;
+        const size_t head = head_.load(std::memory_order_relaxed);
+        const size_t next = (head + 1) & mask_;
+        if (next == cachedTail_) {
+            cachedTail_ = tail_.load(std::memory_order_acquire);
+            if (next == cachedTail_) return false;
+        }
         ring_[head] = item;
         head_.store(next, std::memory_order_release);
         return true;
     }
 
     bool tryPop(T& out) {
-        size_t tail = tail_.load(std::memory_order_relaxed);
-        if (tail == head_.load(std::memory_order_acquire)) return false;
+        const size_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail == cachedHead_) {
+            cachedHead_ = head_.load(std::memory_order_acquire);
+            if (tail == cachedHead_) return false;
+        }
         out = std::move(ring_[tail]);
         tail_.store((tail + 1) & mask_, std::memory_order_release);
         return true;
@@ -65,14 +76,25 @@ private:
         return n;
     }
 
-    // Separate producer and consumer writes to limit false sharing.
+    // Separate producer and consumer writes to prevent false sharing.
+    // Apple Silicon / ARM64 L2 cache-line granularity is 128 bytes.
+#if defined(__aarch64__) || defined(__APPLE__)
+    static constexpr size_t kCacheLine = 128;
+#else
     static constexpr size_t kCacheLine = 64;
+#endif
 
     std::vector<T> ring_;
     size_t mask_{0};
 
-    alignas(kCacheLine) std::atomic<size_t> head_{0}; // producer writes
-    alignas(kCacheLine) std::atomic<size_t> tail_{0}; // consumer writes
+    // Producer-owned cache line: head_ plus cached snapshot of consumer's tail_.
+    alignas(kCacheLine) std::atomic<size_t> head_{0};
+    size_t cachedTail_{0};
+
+    // Consumer-owned cache line: tail_ plus cached snapshot of producer's head_.
+    alignas(kCacheLine) std::atomic<size_t> tail_{0};
+    size_t cachedHead_{0};
+
     alignas(kCacheLine) std::atomic<bool> closed_{false};
     char pad_[kCacheLine - sizeof(std::atomic<bool>)]{};
 };

@@ -31,9 +31,9 @@ private:
     static std::optional<TimeInForce> parseTif(const std::string& s);
     static std::optional<PegType> parsePeg(const std::string& s);
 
-    ParseResult parseHumanLine(const std::string& line, uint64_t seq,
+    ParseResult parseHumanLine(std::string_view line, uint64_t seq,
                                const std::string& defaultSymbol) const;
-    ParseResult parseCompactCsvLine(const std::string& line, uint64_t seq,
+    ParseResult parseCompactCsvLine(std::string_view line, uint64_t seq,
                                     const std::string& defaultSymbol) const;
 };
 

@@ -13,8 +13,10 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -29,9 +31,14 @@ std::string addSuffixPath(const std::string& path, const std::string& suffix) {
     return path + suffix;
 }
 
-static size_t shardForSymbol(const std::string& symbol, size_t shards) {
+struct TransparentSymbolHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+};
+
+static size_t shardForSymbol(std::string_view symbol, size_t shards) {
     if (shards == 0) return 0;
-    return std::hash<std::string>{}(symbol) % shards;
+    return std::hash<std::string_view>{}(symbol) % shards;
 }
 
 enum class QueuePolicy { BLOCK, DROP, THROTTLE };
@@ -67,7 +74,7 @@ void reportProgress(uint64_t count, const std::chrono::steady_clock::time_point&
 
 int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, const RiskConfig& risk,
                const std::vector<int>& cpuList, bool pinCpus, int numaNode, bool ioSharded,
-               RunSummary* summary) {
+               RunSummary* summary, std::atomic<bool>* pauseWorkers) {
     QueuePolicy policy = QueuePolicy::BLOCK;
     if (args.queuePolicy == "drop")
         policy = QueuePolicy::DROP;
@@ -78,6 +85,13 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
     else {
         std::cerr << "Invalid --queue-policy: " << args.queuePolicy
                   << " (expected block|drop|throttle)\n";
+        return 2;
+    }
+
+    // The startup gate is used to force queue overload in a controlled test.
+    // With a blocking policy the producer could wait for a paused consumer.
+    if (pauseWorkers && policy != QueuePolicy::DROP) {
+        std::cerr << "Worker startup gate requires the drop queue policy\n";
         return 2;
     }
 
@@ -202,6 +216,11 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
                     latencyWriter = &latencyCsv;
                 }
 
+                if (pauseWorkers) {
+                    while (pauseWorkers->load(std::memory_order_acquire) && !wptr->queue->closed()) {
+                        std::this_thread::yield();
+                    }
+                }
                 EngineEvent ev;
                 while (true) {
                     // Read close first. Observing the release synchronizes with all
@@ -236,7 +255,8 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
     uint64_t throttled = 0;
     std::string line;
     uint64_t parseRejects = 0;
-    std::unordered_set<std::string> symbolsSeen;
+    std::unordered_set<std::string, TransparentSymbolHash, std::equal_to<>> symbolsSeen;
+    std::string lastSymbol;
     auto start = std::chrono::steady_clock::now();
     while (!failed.load() && std::getline(fin, line)) {
         auto parsed = parser.parseLine(line, ++seq, cfg.defaultSymbol);
@@ -258,8 +278,13 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         }
         EngineEvent ev = std::move(parsed.event);
         if (ev.symbol.empty()) ev.symbol = cfg.defaultSymbol;
+        if (ev.symbol != lastSymbol) {
+            if (!symbolsSeen.contains(std::string_view(ev.symbol))) {
+                symbolsSeen.emplace(ev.symbol);
+            }
+            lastSymbol = ev.symbol;
+        }
         size_t idx = shardForSymbol(ev.symbol, args.threads);
-        symbolsSeen.insert(ev.symbol);
         ++workers[idx]->eventsRouted;
         auto& q = *workers[idx]->queue;
         while (true) {
@@ -303,12 +328,14 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
 
     // Idle workers and uneven symbol volume limit parallel speedup.
     size_t busyShards = 0;
-    for (const auto& w : workers)
+    for (const auto& w : workers) {
         if (w->eventsRouted > 0) ++busyShards;
+    }
+    const size_t distinctSymbols = symbolsSeen.size();
     if (busyShards < args.threads) {
         std::cerr << "[shard] warning: " << busyShards << " of " << args.threads
-                  << " worker threads received events (" << symbolsSeen.size() << " distinct symbol"
-                  << (symbolsSeen.size() == 1 ? "" : "s") << " in input).\n"
+                  << " worker threads received events (" << distinctSymbols << " distinct symbol"
+                  << (distinctSymbols == 1 ? "" : "s") << " in input).\n"
                   << "[shard] sharding is by symbol, so throughput is bounded by the busiest"
                      " symbol, not by --threads.\n";
     }
@@ -355,7 +382,7 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         summary->stats = total;
         summary->wallSeconds = std::chrono::duration<double>(end - start).count();
         summary->busyShards = busyShards;
-        summary->distinctSymbols = symbolsSeen.size();
+        summary->distinctSymbols = distinctSymbols;
     }
 
     if (args.threads > 0) {
