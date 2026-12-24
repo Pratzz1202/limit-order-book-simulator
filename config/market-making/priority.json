@@ -1,0 +1,20 @@
+{
+  "first_seed": 1000,
+  "seeds": 200,
+  "bootstrap_seed": 7401,
+  "bootstrap_draws": 10000,
+  "delays_us": {
+    "base": [50, 100, 100, 100],
+    "ideal": [0, 0, 0, 0],
+    "feed": [1000, 100, 100, 100],
+    "entry": [50, 1000, 100, 100],
+    "cancel": [50, 100, 1000, 100],
+    "report": [50, 100, 100, 1000]
+  },
+  "costs_per_share": {
+    "base": [0, 300],
+    "free": [0, 0],
+    "rebate": [-200, 300],
+    "charge": [200, 300]
+  }
+}

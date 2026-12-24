@@ -126,6 +126,7 @@ if(ORDERBOOK_BUILD_BENCH)
 endif()
 
 if(ORDERBOOK_BUILD_TOOLS)
+  add_subdirectory(research/market_making)
   add_executable(orderbook_recover tools/recover.cpp)
   target_link_libraries(orderbook_recover PRIVATE orderbook_core orderbook_flags)
 
@@ -162,6 +163,9 @@ if(ORDERBOOK_BUILD_TESTS)
       add_test(NAME recovery
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_recover.py
                 $<TARGET_FILE:orderbook_recover>)
+      add_test(NAME priority_study
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_priority_study.py
+                $<TARGET_FILE:market_making_study>)
       add_test(NAME historical_depth
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_depth.py
                 $<TARGET_FILE:lobster_depth>)

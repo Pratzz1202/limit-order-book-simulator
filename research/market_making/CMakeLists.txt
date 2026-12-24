@@ -1,0 +1,15 @@
+add_library(mm_core STATIC ledger.cpp venue.cpp orders.cpp flow.cpp)
+target_link_libraries(mm_core PUBLIC orderbook_core PRIVATE orderbook_flags)
+target_include_directories(mm_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+
+if(ORDERBOOK_BUILD_TESTS)
+  add_executable(mm_tests ../../tests/test_market_making.cpp)
+  target_link_libraries(mm_tests PRIVATE mm_core orderbook_flags)
+  add_test(NAME market_making_invariants COMMAND mm_tests)
+endif()
+
+add_executable(market_making_study main.cpp)
+target_link_libraries(market_making_study PRIVATE mm_core orderbook_flags)
+target_include_directories(market_making_study PRIVATE "${PROJECT_BINARY_DIR}")
+add_dependencies(market_making_study orderbook_revision)
+set_target_properties(market_making_study PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
