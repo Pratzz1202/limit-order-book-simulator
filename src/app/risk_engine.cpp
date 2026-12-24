@@ -1,14 +1,27 @@
 #include "app/risk_engine.h"
 
-void RiskEngine::noteOrderAction(const std::string& owner) {
+void RiskEngine::noteOrderAction(std::string_view owner) {
     ++bookWide_.orders;
-    if (!owner.empty()) ++byOwner_[owner].orders;
+    if (owner.empty()) return;
+    if (auto it = byOwner_.find(owner); it != byOwner_.end()) {
+        ++it->second.orders;
+    } else {
+        byOwner_.emplace(std::string(owner), Counters{1, 0});
+    }
 }
 
-void RiskEngine::noteTrades(const std::string& buyOwner, const std::string& sellOwner) {
+void RiskEngine::noteTrades(std::string_view buyOwner, std::string_view sellOwner) {
     ++bookWide_.trades;
-    if (!buyOwner.empty()) ++byOwner_[buyOwner].trades;
-    if (!sellOwner.empty()) ++byOwner_[sellOwner].trades;
+    auto bump = [&](std::string_view owner) {
+        if (owner.empty()) return;
+        if (auto it = byOwner_.find(owner); it != byOwner_.end()) {
+            ++it->second.trades;
+        } else {
+            byOwner_.emplace(std::string(owner), Counters{0, 1});
+        }
+    };
+    bump(buyOwner);
+    bump(sellOwner);
 }
 
 std::optional<double> RiskEngine::referencePrice(const OrderBook& book, const Order& o) const {

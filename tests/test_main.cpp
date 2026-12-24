@@ -10,7 +10,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <vector>
+
+static_assert(!std::is_copy_constructible_v<OrderBook>,
+              "OrderBook holds internal iterators and must not be copied");
+static_assert(!std::is_copy_assignable_v<OrderBook>,
+              "OrderBook holds internal iterators and must not be copy-assigned");
 
 struct TestCase {
     const char* name;
@@ -1518,6 +1524,73 @@ TEST_CASE(test_checkpoint_sequence_overflow_guard) {
         threw = true;
     }
     REQUIRE(threw);
+}
+
+TEST_CASE(test_flat_order_id_map_differential_collisions_wraparound_rehash) {
+    // 1. Forced collision chain across the table wraparound boundary (slot cap-1 -> 0 -> 1...).
+    {
+        OrderBook::FlatOrderIdMap m;
+        m.reserve(8); // capacity 16 -> shift = 60, top 4 bits of (k * 11400714819323198485ull)
+        REQUIRE_EQ(m.capacity(), size_t(16));
+        std::vector<int> sameBucket;
+        for (int k = 1; sameBucket.size() < 7 && k < 10000; ++k) {
+            const uint64_t h = (static_cast<uint64_t>(k) * 11400714819323198485ull) >> 60;
+            if (h == 15) sameBucket.push_back(k); // all hash to the very last slot (wraparound!)
+        }
+        REQUIRE_EQ(sameBucket.size(), size_t(7));
+        for (size_t i = 0; i < sameBucket.size(); ++i) {
+            m.insertOrAssign(sameBucket[i], static_cast<OrderBook::OrderIdx>(i + 10));
+        }
+        REQUIRE_EQ(m.capacity(), size_t(16)); // no rehash yet (7/16 <= 0.5)
+        // Delete in adversarial order: head (at slot 15), middle (across wrap), tail.
+        for (size_t delIdx : {size_t(0), size_t(2), size_t(1), size_t(5), size_t(3), size_t(6), size_t(4)}) {
+            const size_t slot = m.findSlot(sameBucket[delIdx]);
+            REQUIRE(slot != OrderBook::FlatOrderIdMap::kNoSlot);
+            REQUIRE_EQ(m.valueAt(slot), static_cast<OrderBook::OrderIdx>(delIdx + 10));
+            m.eraseAt(slot);
+            REQUIRE(!m.contains(sameBucket[delIdx]));
+        }
+        REQUIRE(m.empty());
+    }
+
+    // 2. Randomized differential test against std::unordered_map across growth, churn, and high IDs.
+    OrderBook::FlatOrderIdMap flat;
+    std::unordered_map<int, OrderBook::OrderIdx> ref;
+    std::mt19937 rng(20261223);
+    std::uniform_int_distribution<int> opDist(0, 9);
+    std::uniform_int_distribution<int> keyDist(1, 2048);
+
+    // Seed extreme boundary keys too.
+    for (int edge : {1, 2, INT32_MAX - 1, INT32_MAX}) {
+        flat.insertOrAssign(edge, edge % 1000);
+        ref[edge] = edge % 1000;
+    }
+
+    for (int step = 0; step < 50000; ++step) {
+        const int op = opDist(rng);
+        const int k = (step % 997 == 0) ? (INT32_MAX - (step % 17)) : keyDist(rng);
+        if (op < 5) {
+            const auto v = static_cast<OrderBook::OrderIdx>(step);
+            flat.insertOrAssign(k, v);
+            ref[k] = v;
+        } else if (op < 8) {
+            const bool erasedFlat = flat.erase(k);
+            const bool erasedRef = ref.erase(k) > 0;
+            REQUIRE_EQ(erasedFlat, erasedRef);
+        } else {
+            auto it = ref.find(k);
+            const auto got = flat.find(k);
+            if (it == ref.end()) {
+                REQUIRE_EQ(got, OrderBook::kNoOrder);
+            } else {
+                REQUIRE_EQ(got, it->second);
+            }
+        }
+        REQUIRE_EQ(flat.size(), ref.size());
+    }
+    for (const auto& [k, v] : ref) {
+        REQUIRE_EQ(flat.find(k), v);
+    }
 }
 
 int main() {

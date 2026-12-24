@@ -93,7 +93,7 @@ private:
         size_t depthWanted() const override { return csv_.depthWanted(); }
         void onQuote(const QuoteEvent& ev) override { csv_.onQuote(ev); }
         void onTrade(const TradeEvent& ev) override {
-            risk_->noteTrades(std::string(ev.buyOwner), std::string(ev.sellOwner));
+            risk_->noteTrades(ev.buyOwner, ev.sellOwner);
             csv_.onTrade(ev);
         }
 

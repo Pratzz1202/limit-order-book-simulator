@@ -9,9 +9,9 @@
 #include <iostream>
 #include <limits>
 #include <map>
-#include <memory_resource>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -25,6 +25,8 @@ public:
                        Price ladderMin = 0, Price ladderMax = 0, size_t orderPoolBytes = 0,
                        size_t orderPoolOrders = 0);
     ~OrderBook();
+    OrderBook(const OrderBook&) = delete;
+    OrderBook& operator=(const OrderBook&) = delete;
 
     // Direct API
     //
@@ -55,6 +57,12 @@ public:
     bool bestBidAsk(double& bid, int64_t& bidQty, double& ask, int64_t& askQty) const;
     bool bestBid(double& bid, int64_t& bidQty) const;
     bool bestAsk(double& ask, int64_t& askQty) const;
+    bool hasBestBid() const { return bestBidQty_ > 0; }
+    bool hasBestAsk() const { return bestAskQty_ > 0; }
+    Price bestBidTicks() const { return bestBidPx_; }
+    Price bestAskTicks() const { return bestAskPx_; }
+    int64_t bestBidQty() const { return bestBidQty_; }
+    int64_t bestAskQty() const { return bestAskQty_; }
 
     // Compatibility overloads for int callers. Quantities saturate at INT32_MAX.
     bool bestBidAsk(double& bid, int& bidQty, double& ask, int& askQty) const;
@@ -103,10 +111,11 @@ public:
     };
     const BookStats& stats() const { return stats_; }
 
-private:
-    friend class Checkpoint;
     using OrderIdx = int32_t;
     static constexpr OrderIdx kNoOrder = -1;
+
+private:
+    friend class Checkpoint;
 
     struct LevelInfo {
         OrderIdx head{kNoOrder};
@@ -322,10 +331,136 @@ private:
     OrderStore store_;
     SideVariant sides_;
 
-    // The index owns no order data. Pool its nodes only for a preallocated book.
-    // Each book has a single writer and the resource must outlive the map.
-    std::optional<std::pmr::unsynchronized_pool_resource> nodes_;
-    std::pmr::unordered_map<int, OrderIdx> idIndex_;
+public:
+    // Open-addressed hash table mapping positive order IDs to OrderStore indices.
+    // Uses key == 0 as the empty sentinel (resting IDs are strictly positive) and
+    // backward-shift deletion so steady-state cancel/add loops never accumulate
+    // tombstones or allocate per-node heap blocks.
+    class FlatOrderIdMap {
+    public:
+        size_t size() const noexcept { return size_; }
+        size_t capacity() const noexcept { return slots_.size(); }
+        bool empty() const noexcept { return size_ == 0; }
+
+        void reserve(size_t expected) {
+            if (expected == 0) return;
+            size_t cap = 16;
+            const size_t minCap = expected > (std::numeric_limits<size_t>::max() / 2)
+                                      ? std::numeric_limits<size_t>::max()
+                                      : expected * 2;
+            while (cap < minCap && cap <= (std::numeric_limits<size_t>::max() >> 1)) cap <<= 1;
+            if (cap > slots_.size()) rehash(cap);
+        }
+
+        static constexpr size_t kNoSlot = std::numeric_limits<size_t>::max();
+
+        size_t findSlot(int key) const noexcept {
+            if (key <= 0 || slots_.empty()) return kNoSlot;
+            const size_t mask = slots_.size() - 1;
+            size_t i = hashKey(key) & mask;
+            while (true) {
+                const int k = slots_[i].key;
+                if (k == 0) return kNoSlot;
+                if (k == key) return i;
+                i = (i + 1) & mask;
+            }
+        }
+
+        OrderIdx valueAt(size_t slot) const noexcept { return slots_[slot].value; }
+
+        OrderIdx find(int key) const noexcept {
+            const size_t slot = findSlot(key);
+            return slot == kNoSlot ? kNoOrder : slots_[slot].value;
+        }
+
+        bool contains(int key) const noexcept { return findSlot(key) != kNoSlot; }
+
+        OrderIdx at(int key) const {
+            const OrderIdx idx = find(key);
+            if (idx == kNoOrder) throw std::out_of_range("order id not found");
+            return idx;
+        }
+
+        void insertOrAssign(int key, OrderIdx value) {
+            if (key <= 0) throw std::invalid_argument("order id must be positive");
+            if (slots_.empty() || (size_ + 1) * 2 > slots_.size()) {
+                rehash(slots_.empty() ? 16 : slots_.size() * 2);
+            }
+            const size_t mask = slots_.size() - 1;
+            size_t i = hashKey(key) & mask;
+            while (true) {
+                if (slots_[i].key == 0) {
+                    slots_[i] = {key, value};
+                    ++size_;
+                    return;
+                }
+                if (slots_[i].key == key) {
+                    slots_[i].value = value;
+                    return;
+                }
+                i = (i + 1) & mask;
+            }
+        }
+
+        void eraseAt(size_t slot) noexcept {
+            const size_t mask = slots_.size() - 1;
+            --size_;
+            size_t hole = slot;
+            size_t cur = (hole + 1) & mask;
+            while (slots_[cur].key != 0) {
+                const size_t home = hashKey(slots_[cur].key) & mask;
+                if (((hole - home) & mask) < ((cur - home) & mask)) {
+                    slots_[hole] = slots_[cur];
+                    hole = cur;
+                }
+                cur = (cur + 1) & mask;
+            }
+            slots_[hole] = {0, kNoOrder};
+        }
+
+        bool erase(int key) noexcept {
+            const size_t slot = findSlot(key);
+            if (slot == kNoSlot) return false;
+            eraseAt(slot);
+            return true;
+        }
+
+    private:
+        struct Slot {
+            int key{0};
+            OrderIdx value{kNoOrder};
+        };
+
+        // 64-bit Fibonacci hashing (golden ratio multiplier): 1 mul + 1 shift,
+        // maps contiguous order IDs with near-uniform spacing (no clustering
+        // under linear probing + backward-shift deletion).
+        size_t hashKey(int key) const noexcept {
+            const uint64_t x = static_cast<uint64_t>(static_cast<uint32_t>(key));
+            return static_cast<size_t>((x * 11400714819323198485ull) >> shift_);
+        }
+
+        void rehash(size_t newCap) {
+            std::vector<Slot> next(newCap);
+            uint32_t bits = 0;
+            for (size_t c = newCap; c > 1; c >>= 1) ++bits;
+            shift_ = 64u - bits;
+            const size_t mask = newCap - 1;
+            for (const Slot& s : slots_) {
+                if (s.key == 0) continue;
+                size_t i = hashKey(s.key) & mask;
+                while (next[i].key != 0) i = (i + 1) & mask;
+                next[i] = s;
+            }
+            slots_.swap(next);
+        }
+
+        std::vector<Slot> slots_;
+        size_t size_{0};
+        uint32_t shift_{64};
+    };
+
+private:
+    FlatOrderIdMap idIndex_;
 
     // Only levels with hidden quantity require a reserve entry. A dense ladder
     // should not pay another eight bytes per tick per side for iceberg support.
@@ -361,9 +496,20 @@ private:
     // Auto id if feed doesn't provide one
     int64_t nextOrderId_{1};
     std::set<int> peggedIds_;
+    struct PendingPegMove {
+        int id;
+        OrderIdx idx;
+        OrderSide side;
+        Price oldPx;
+        Price targetPx;
+    };
     // Reused across repricing passes. Never part of the saved book state.
     std::vector<std::pair<OrderSide, Price>> pegLevels_;
     std::vector<int> pegPriority_;
+    std::vector<PendingPegMove> pegCandidates_;
+    std::vector<PendingPegMove> pegActualMoves_;
+    std::vector<int> pegUnpriceable_;
+    std::vector<int> pegToErase_;
 
     // Price tick scale (ticks per $1.0)
     int64_t tickScale_{100}; // e.g., cents

@@ -3,6 +3,7 @@
 #include "domain/price_format.h"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <limits>
@@ -243,16 +244,16 @@ int OrderBook::LadderSide::nextActiveFrom(int idx) const {
     if (idx >= range_) return -1;
     size_t w = static_cast<size_t>(idx) >> 6;
     uint64_t word = bits_[w] & (~0ull << (idx & 63));
-    if (word) return static_cast<int>(w * 64 + static_cast<size_t>(__builtin_ctzll(word)));
+    if (word) return static_cast<int>(w * 64 + static_cast<size_t>(std::countr_zero(word)));
 
     // Skip whole empty words via the summary layer.
     size_t sw = (w + 1) >> 6;
     uint64_t sword = (w + 1 < bits_.size()) ? (summary_[sw] & (~0ull << ((w + 1) & 63))) : 0ull;
     while (true) {
         if (sword) {
-            const size_t nw = sw * 64 + static_cast<size_t>(__builtin_ctzll(sword));
+            const size_t nw = sw * 64 + static_cast<size_t>(std::countr_zero(sword));
             const uint64_t b = bits_[nw];
-            if (b) return static_cast<int>(nw * 64 + static_cast<size_t>(__builtin_ctzll(b)));
+            if (b) return static_cast<int>(nw * 64 + static_cast<size_t>(std::countr_zero(b)));
             sword &= sword - 1;
             continue;
         }
@@ -268,7 +269,7 @@ int OrderBook::LadderSide::prevActiveFrom(int idx) const {
     size_t w = static_cast<size_t>(idx) >> 6;
     const int bit = idx & 63;
     uint64_t word = bits_[w] & (bit == 63 ? ~0ull : ((1ull << (bit + 1)) - 1));
-    if (word) return static_cast<int>(w * 64 + static_cast<size_t>(63 - __builtin_clzll(word)));
+    if (word) return static_cast<int>(w * 64 + static_cast<size_t>(63 - std::countl_zero(word)));
 
     if (w == 0) return -1;
     size_t sw = (w - 1) >> 6;
@@ -276,9 +277,9 @@ int OrderBook::LadderSide::prevActiveFrom(int idx) const {
     uint64_t sword = summary_[sw] & (sbit == 63 ? ~0ull : ((1ull << (sbit + 1)) - 1));
     while (true) {
         if (sword) {
-            const size_t nw = sw * 64 + static_cast<size_t>(63 - __builtin_clzll(sword));
+            const size_t nw = sw * 64 + static_cast<size_t>(63 - std::countl_zero(sword));
             const uint64_t b = bits_[nw];
-            if (b) return static_cast<int>(nw * 64 + static_cast<size_t>(63 - __builtin_clzll(b)));
+            if (b) return static_cast<int>(nw * 64 + static_cast<size_t>(63 - std::countl_zero(b)));
             sword &= sword - 1;
             continue;
         }
@@ -404,10 +405,7 @@ static constexpr size_t kOrderSlotBytes = 64;
 OrderBook::OrderBook(int64_t tickScale, BookBackend backend, Price ladderMin, Price ladderMax,
                      size_t orderPoolBytes, size_t orderPoolOrders)
     : backend_(backend), ladderMin_(ladderMin), ladderMax_(ladderMax), orderPoolBytes_(orderPoolBytes),
-      orderPoolOrders_(orderPoolOrders),
-      idIndex_(orderPoolOrders || orderPoolBytes >= kOrderSlotBytes ? &nodes_.emplace()
-                                                                    : std::pmr::new_delete_resource()),
-      tickScale_(tickScale) {
+      orderPoolOrders_(orderPoolOrders), tickScale_(tickScale) {
     if (tickScale_ <= 0 || tickScale_ > INT64_MAX / 2) {
         throw std::invalid_argument("tickScale outside supported range");
     }
@@ -421,7 +419,7 @@ OrderBook::OrderBook(int64_t tickScale, BookBackend backend, Price ladderMin, Pr
     }
     if (slots > 0) {
         store_.preallocate(slots);
-        idIndex_.reserve(slots + slots / 2 + 16);
+        idIndex_.reserve(slots);
         expiryIndex_.reserve(slots / 4 + 16);
         store_.ownerIds.reserve(256);
     }
@@ -509,7 +507,7 @@ OrderBook::ApplyResult OrderBook::addOrder(Order& o) {
         if (nextOrderId_ > INT_MAX) return rejected(RejectReason::DUPLICATE_ID);
         o.id = static_cast<int>(nextOrderId_++);
     }
-    if (idIndex_.find(o.id) != idIndex_.end()) return rejected(RejectReason::DUPLICATE_ID);
+    if (idIndex_.contains(o.id)) return rejected(RejectReason::DUPLICATE_ID);
 
     return withSides([&](auto& sides) -> ApplyResult {
         if (auctionMode_) {
@@ -565,16 +563,16 @@ static OrderBook::ApplyResult accepted() {
 
 OrderBook::ApplyResult OrderBook::cancelOrder(int orderId, const std::string& ts) {
     return withSides([&](auto& sides) -> ApplyResult {
-        auto it = idIndex_.find(orderId);
-        if (it == idIndex_.end()) return rejected(RejectReason::UNKNOWN_ID);
-        const auto idx = it->second;
+        const size_t slot = idIndex_.findSlot(orderId);
+        if (slot == FlatOrderIdMap::kNoSlot) return rejected(RejectReason::UNKNOWN_ID);
+        const OrderIdx idx = idIndex_.valueAt(slot);
         const auto side = static_cast<OrderSide>(store_.side[idx]);
         const Price px = store_.price[idx];
         auto& book = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(px);
         if (!lvl) return rejected(RejectReason::UNKNOWN_ID);
         levelRemove(*lvl, idx);
-        idIndex_.erase(it);
+        idIndex_.eraseAt(slot);
         if (store_.pegType[idx] != 0) peggedIds_.erase(orderId);
         removeExpiryIndex(orderId);
         if (levelEmpty(*lvl)) book.erase(px);
@@ -593,10 +591,10 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
     if (!priceInRange(newPxTicks)) return rejected(RejectReason::INVALID_PRICE);
 
     return withSides([&](auto& sides) -> ApplyResult {
-        auto itIdx = idIndex_.find(orderId);
-        if (itIdx == idIndex_.end()) return rejected(RejectReason::UNKNOWN_ID);
+        const size_t slot = idIndex_.findSlot(orderId);
+        if (slot == FlatOrderIdMap::kNoSlot) return rejected(RejectReason::UNKNOWN_ID);
+        const OrderIdx idx = idIndex_.valueAt(slot);
 
-        const auto idx = itIdx->second;
         const auto side = static_cast<OrderSide>(store_.side[idx]);
         const Price oldPx = store_.price[idx];
         auto& fromBook = (side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
@@ -624,7 +622,7 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
                                     : PegType::NONE;
         const int keepPegOffset = (keepPeg != PegType::NONE) ? store_.pegOffset[idx] : 0;
 
-        idIndex_.erase(itIdx);
+        idIndex_.eraseAt(slot);
         levelRemove(*lvl, idx);
         removeExpiryIndex(orderId);
         if (levelEmpty(*lvl)) fromBook.erase(oldPx);
@@ -663,22 +661,20 @@ OrderBook::ApplyResult OrderBook::modifyOrder(int orderId, Price newPxTicks, int
 }
 
 std::optional<OrderSide> OrderBook::sideOf(int orderId) const {
-    auto it = idIndex_.find(orderId);
-    if (it == idIndex_.end()) return std::nullopt;
-    return static_cast<OrderSide>(store_.side[it->second]);
+    const OrderIdx idx = idIndex_.find(orderId);
+    if (idx == kNoOrder) return std::nullopt;
+    return static_cast<OrderSide>(store_.side[idx]);
 }
 
 const std::string& OrderBook::ownerOf(int orderId) const {
     static const std::string kNone;
-    auto it = idIndex_.find(orderId);
-    if (it == idIndex_.end()) return kNone;
-    const OrderIdx idx = it->second;
-    if (!store_.valid(idx)) return kNone;
+    const OrderIdx idx = idIndex_.find(orderId);
+    if (idx == kNoOrder || !store_.valid(idx)) return kNone;
     return store_.ownerName(store_.owner[idx]);
 }
 
 bool OrderBook::hasOrder(int orderId) const {
-    return idIndex_.find(orderId) != idIndex_.end();
+    return idIndex_.contains(orderId);
 }
 
 bool OrderBook::bestBidAsk(double& bid, int64_t& bidQty, double& ask, int64_t& askQty) const {
@@ -1000,8 +996,7 @@ bool OrderBook::checkInvariants(std::string* err) const {
                 if (!store_.valid(i) || counted > idIndex_.size()) return bad("invalid queue link");
                 if (store_.prev[i] != prev) return bad("broken FIFO links");
                 const int id = store_.id[i];
-                auto loc = idIndex_.find(id);
-                if (loc == idIndex_.end() || loc->second != i || store_.price[i] != price ||
+                if (idIndex_.find(id) != i || store_.price[i] != price ||
                     static_cast<OrderSide>(store_.side[i]) != side)
                     return bad("incorrect order location");
                 if (store_.qty[i] <= 0 || store_.hidden[i] < 0 ||
@@ -1071,7 +1066,7 @@ template <typename Pair> void OrderBook::restOrder(Pair& sides, OrderIdx idx) {
         (static_cast<OrderSide>(store_.side[idx]) == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
     auto& lvl = book.getOrCreate(store_.price[idx]);
     levelPushBack(lvl, idx);
-    idIndex_[store_.id[idx]] = idx;
+    idIndex_.insertOrAssign(store_.id[idx], idx);
     if (store_.expiry[idx] >= 0) addExpiryIndex(store_.id[idx], store_.expiry[idx]);
     if (store_.pegType[idx] != 0) peggedIds_.insert(store_.id[idx]);
     updateBestOnChange(sides);
@@ -1182,7 +1177,6 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
                 if (store_.pegType[i]) pegPriority_.push_back(store_.id[i]);
         }
     }
-
     // Snapshot non-pegged references once for the entire pass so moving pegs
     // on one side cannot clamp or trap pegs on the opposite side against stale
     // pre-pass peg prices.
@@ -1222,17 +1216,10 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         return px;
     };
 
-    struct PendingMove {
-        int id;
-        OrderIdx idx;
-        OrderSide side;
-        Price oldPx;
-        Price targetPx;
-    };
-    std::vector<PendingMove> candidates;
-    std::vector<PendingMove> actualMoves;
-    std::vector<int> unpriceable;
-    std::vector<int> toErase;
+    pegCandidates_.clear();
+    pegActualMoves_.clear();
+    pegUnpriceable_.clear();
+    pegToErase_.clear();
 
     Price simBestBid = refBid.value_or(std::numeric_limits<Price>::min());
     Price simBestAsk = refAsk.value_or(std::numeric_limits<Price>::max());
@@ -1249,33 +1236,32 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     // ladder range bounds or unlinking anything.
     for (size_t pos = 0; pos < count; ++pos) {
         const int id = count == 1 ? *peggedIds_.begin() : pegPriority_.at(pos);
-        auto it = idIndex_.find(id);
-        if (it == idIndex_.end()) {
-            toErase.push_back(id);
+        const OrderIdx idx = idIndex_.find(id);
+        if (idx == kNoOrder) {
+            pegToErase_.push_back(id);
             continue;
         }
-        const auto idx = it->second;
         const auto side = static_cast<OrderSide>(store_.side[idx]);
         const Price oldPx = store_.price[idx];
         const PegType peg = static_cast<PegType>(store_.pegType[idx]);
         if (peg == PegType::NONE) {
-            toErase.push_back(id);
+            pegToErase_.push_back(id);
             continue;
         }
         auto maybePx = rawTarget(side, peg, store_.pegOffset[idx]);
         if (!maybePx) {
-            unpriceable.push_back(id);
+            pegUnpriceable_.push_back(id);
             foldSimBest(side, oldPx);
             continue;
         }
-        candidates.push_back({id, idx, side, oldPx, *maybePx});
+        pegCandidates_.push_back({id, idx, side, oldPx, *maybePx});
     }
 
     // Phase 2: resolve final clamped prices in priority order. Apply ladder
     // range bounds only after clamping against the simulated opposite touch.
     // Only pegs whose final effective price actually changes are unlinked and
     // reinserted; pegs that clamp back to their existing price keep FIFO priority.
-    for (const auto& c : candidates) {
+    for (const auto& c : pegCandidates_) {
         Price newPx = c.targetPx;
         if (c.side == OrderSide::BUY && simBestAsk != std::numeric_limits<Price>::max() &&
             newPx >= simBestAsk) {
@@ -1285,7 +1271,7 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             newPx = simBestBid + 1;
         }
         if (!priceInRange(newPx)) {
-            unpriceable.push_back(c.id);
+            pegUnpriceable_.push_back(c.id);
             foldSimBest(c.side, c.oldPx);
             continue;
         }
@@ -1293,11 +1279,11 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             foldSimBest(c.side, c.oldPx);
             continue;
         }
-        actualMoves.push_back({c.id, c.idx, c.side, c.oldPx, newPx});
+        pegActualMoves_.push_back({c.id, c.idx, c.side, c.oldPx, newPx});
         foldSimBest(c.side, newPx);
     }
 
-    for (const auto& m : actualMoves) {
+    for (const auto& m : pegActualMoves_) {
         auto& book = (m.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto* lvl = book.find(m.oldPx);
         if (!lvl) continue;
@@ -1305,7 +1291,7 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         if (levelEmpty(*lvl)) book.erase(m.oldPx);
     }
 
-    for (const auto& m : actualMoves) {
+    for (const auto& m : pegActualMoves_) {
         store_.price[m.idx] = m.targetPx;
         auto& book = (m.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
         auto& newLvl = book.getOrCreate(m.targetPx);
@@ -1314,13 +1300,13 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     updateBestOnChange(sides);
 
     // Phase 3: evict any unpriceable peg that now crosses the final opposite touch.
-    for (int id : unpriceable) {
-        auto it = idIndex_.find(id);
-        if (it == idIndex_.end()) {
-            toErase.push_back(id);
+    for (int id : pegUnpriceable_) {
+        const size_t slot = idIndex_.findSlot(id);
+        if (slot == FlatOrderIdMap::kNoSlot) {
+            pegToErase_.push_back(id);
             continue;
         }
-        const auto idx = it->second;
+        const auto idx = idIndex_.valueAt(slot);
         const auto side = static_cast<OrderSide>(store_.side[idx]);
         const Price oldPx = store_.price[idx];
         const bool crosses =
@@ -1334,15 +1320,15 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
                 levelRemove(*lvl, idx);
                 if (levelEmpty(*lvl)) book.erase(oldPx);
             }
-            idIndex_.erase(it);
+            idIndex_.eraseAt(slot);
             removeExpiryIndex(id);
             store_.free(idx);
-            toErase.push_back(id);
+            pegToErase_.push_back(id);
             updateBestOnChange(sides);
         }
     }
 
-    for (int id : toErase)
+    for (int id : pegToErase_)
         peggedIds_.erase(id);
     updateBestOnChange(sides);
     pegging_ = false;
