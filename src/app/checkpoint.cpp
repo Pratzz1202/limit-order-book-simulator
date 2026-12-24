@@ -23,7 +23,7 @@ template <class Map> auto sortedKeys(const Map& map) {
 std::string header(const EngineConfig& c, const RiskConfig& r) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "LOB1 " << c.tickScale << ' ' << std::quoted(c.defaultSymbol) << ' '
+    out << "LOB2 " << c.tickScale << ' ' << std::quoted(c.defaultSymbol) << ' '
         << std::quoted(c.sessionEnd) << ' ' << c.quotesDepth << ' ' << static_cast<int>(c.backend) << ' '
         << c.ladderMinTicks << ' ' << c.ladderMaxTicks << ' ' << c.ladderRanges.size();
     for (const auto& symbol : sortedKeys(c.ladderRanges)) {
@@ -46,10 +46,11 @@ uint64_t Checkpoint::checksum(std::string_view data, uint64_t seed) {
 
 std::string Checkpoint::save(const MatchingEngine& e) {
     const auto& s = e.stats_;
-    require(e.nextSeq_ == s.totalEvents);
+    require(e.nextSeq_ >= s.totalEvents);
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << header(e.config_, e.risk_.cfg_) << e.nextSeq_ << ' ' << e.quoteOnEveryEvent_ << ' '
+    out << header(e.config_, e.risk_.cfg_) << e.nextSeq_ << ' ' << s.totalEvents << ' '
+        << e.quoteOnEveryEvent_ << ' '
         << e.keepTrades_ << ' ' << s.parseRejects << ' ' << s.addAck << ' ' << s.addReject << ' '
         << s.cancelAck << ' ' << s.cancelReject << ' ' << s.modifyAck << ' ' << s.modifyReject << ' '
         << s.expiries << ' ' << s.selfTradeRejects << ' ' << s.riskRejects << ' ' << s.otrOwnerRejects
@@ -107,10 +108,10 @@ std::unique_ptr<MatchingEngine> Checkpoint::load(const std::string& image, const
     in.exceptions(std::ios::badbit | std::ios::failbit);
     auto e = std::make_unique<MatchingEngine>(config, limits);
     auto& s = e->stats_;
-    in >> e->nextSeq_ >> e->quoteOnEveryEvent_ >> e->keepTrades_ >> s.parseRejects >> s.addAck >>
-        s.addReject >> s.cancelAck >> s.cancelReject >> s.modifyAck >> s.modifyReject >> s.expiries >>
-        s.selfTradeRejects >> s.riskRejects >> s.otrOwnerRejects >> s.canceledUnfilled;
-    s.totalEvents = e->nextSeq_;
+    in >> e->nextSeq_ >> s.totalEvents >> e->quoteOnEveryEvent_ >> e->keepTrades_ >> s.parseRejects >>
+        s.addAck >> s.addReject >> s.cancelAck >> s.cancelReject >> s.modifyAck >> s.modifyReject >>
+        s.expiries >> s.selfTradeRejects >> s.riskRejects >> s.otrOwnerRejects >> s.canceledUnfilled;
+    require(e->nextSeq_ >= s.totalEvents);
     auto& risk = e->risk_;
     size_t owners, symbols;
     in >> risk.bookWide_.orders >> risk.bookWide_.trades >> owners;

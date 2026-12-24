@@ -1285,6 +1285,241 @@ TEST_CASE(test_crossing_auction_keeps_partially_filled_peg) {
     REQUIRE_EQ(qty, 1);
 }
 
+TEST_CASE(test_modify_pegged_order_same_price_preserves_peg_and_price_change_detaches) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9000, 11000);
+        Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+        Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10400, 10);
+        REQUIRE(book.addOrder(bid).ok());
+        REQUIRE(book.addOrder(ask).ok());
+
+        // Mid peg sits at 10200.
+        Order peg(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 10, "", -1, 0,
+                  PegType::MID, 0);
+        REQUIRE(book.addOrder(peg).ok());
+
+        // Same-price qty reduction must retain peg tracking.
+        REQUIRE(book.modifyOrder(3, 10200, 6, "09:30:02").ok());
+        // Same-price qty increase must also retain peg tracking.
+        REQUIRE(book.modifyOrder(3, 10200, 12, "09:30:03").ok());
+
+        // Move the non-pegged ask to 10800 -> mid becomes 10400; peg 3 must follow.
+        REQUIRE(book.modifyOrder(2, 10800, 10, "09:30:04").ok());
+        double b = 0;
+        int bq = 0;
+        REQUIRE(book.bestBid(b, bq));
+        REQUIRE_EQ(b, 104.0);
+        REQUIRE_EQ(bq, 12);
+        REQUIRE(book.checkInvariants());
+
+        // Explicitly changing price detaches the peg to a static limit at 10300.
+        REQUIRE(book.modifyOrder(3, 10300, 12, "09:30:05").ok());
+        REQUIRE(book.modifyOrder(2, 11000, 10, "09:30:06").ok());
+        REQUIRE(book.bestBid(b, bq));
+        REQUIRE_EQ(b, 103.0);
+        REQUIRE_EQ(bq, 12);
+        REQUIRE(book.checkInvariants());
+    }
+}
+
+TEST_CASE(test_two_sided_pegs_reprice_without_stale_opposite_clamp) {
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9000, 11000);
+        Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+        Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10400, 10);
+        REQUIRE(book.addOrder(bid).ok());
+        REQUIRE(book.addOrder(ask).ok());
+
+        // Buy MID sits at 10200; Sell MID clamps above it at 10201.
+        Order buyPeg(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1, 0,
+                     PegType::MID, 0);
+        Order sellPeg(4, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 5, "", -1,
+                      0, PegType::MID, 0);
+        REQUIRE(book.addOrder(buyPeg).ok());
+        REQUIRE(book.addOrder(sellPeg).ok());
+
+        // Move non-pegged ask up to 10800 -> true midpoint is 10400.
+        // Previously, buyPeg ran first and clamped against stale sellPeg at 10201,
+        // trapping buyPeg at 10200 while sellPeg moved to 10400.
+        REQUIRE(book.modifyOrder(2, 10800, 10, "09:30:03").ok());
+        double b = 0, a = 0;
+        int bq = 0, aq = 0;
+        REQUIRE(book.bestBidAsk(b, bq, a, aq));
+        REQUIRE_EQ(b, 104.0);
+        REQUIRE_EQ(bq, 5);
+        REQUIRE_EQ(a, 104.01);
+        REQUIRE_EQ(aq, 5);
+        REQUIRE(book.checkInvariants());
+    }
+}
+
+TEST_CASE(test_checkpoint_save_works_when_driven_via_process_event) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    MatchingEngine engine(cfg, risk);
+    EventParser parser(cfg.tickScale);
+    for (uint64_t seq = 1; seq <= 2; ++seq) {
+        const char* line = (seq == 1) ? "09:30:00 LIMIT BUY 100.00 10 id=1"
+                                      : "09:30:01 LIMIT SELL 101.00 5 id=2";
+        auto parsed = parser.parseLine(line, seq, cfg.defaultSymbol);
+        REQUIRE(parsed.ok);
+        REQUIRE(engine.processEvent(parsed.event).status == EventStatus::ACK);
+    }
+    const std::string image = Checkpoint::save(engine);
+    auto restored = Checkpoint::load(image, cfg, risk);
+    REQUIRE(restored != nullptr);
+    REQUIRE_EQ(restored->stats().totalEvents, 2u);
+    REQUIRE(restored->findBook("DEFAULT") != nullptr);
+    REQUIRE(restored->findBook("DEFAULT")->hasOrder(1));
+    REQUIRE(restored->findBook("DEFAULT")->hasOrder(2));
+}
+
+TEST_CASE(test_mixed_process_event_sparse_seq_and_process_line_monotonic) {
+    const std::string evPath1 = "test_seq_monotonic_1.csv";
+    const std::string evPath2 = "test_seq_monotonic_2.csv";
+    std::remove(evPath1.c_str());
+    std::remove(evPath2.c_str());
+
+    EngineConfig cfg;
+    RiskConfig risk;
+    std::string image;
+    {
+        MatchingEngine engine(cfg, risk);
+        engine.setEventsCsvPath(evPath1);
+        EventParser parser(cfg.tickScale);
+        auto parsed = parser.parseLine("09:30:00 LIMIT BUY 100.00 10 id=1", 100, cfg.defaultSymbol);
+        REQUIRE(parsed.ok);
+        REQUIRE(engine.processEvent(parsed.event).status == EventStatus::ACK);
+        // Subsequent processLine() must advance past 100 (emitting 101, never 2).
+        REQUIRE(engine.processLine("09:30:01 LIMIT SELL 101.00 5 id=2").status == EventStatus::ACK);
+        image = Checkpoint::save(engine);
+    }
+    auto lines1 = readLines(evPath1);
+    std::remove(evPath1.c_str());
+    REQUIRE_EQ(lines1.size(), size_t(3)); // header + 2 events
+    REQUIRE_EQ(splitCsv(lines1[1])[0], std::string("100"));
+    REQUIRE_EQ(splitCsv(lines1[2])[0], std::string("101"));
+
+    {
+        auto restored = Checkpoint::load(image, cfg, risk);
+        restored->setEventsCsvPath(evPath2);
+        REQUIRE(restored->processLine("09:30:02 LIMIT BUY 99.50 3 id=3").status == EventStatus::ACK);
+    }
+    auto lines2 = readLines(evPath2);
+    std::remove(evPath2.c_str());
+    REQUIRE_EQ(lines2.size(), size_t(2)); // header + 1 event
+    REQUIRE_EQ(splitCsv(lines2[1])[0], std::string("102"));
+}
+
+TEST_CASE(test_peg_unchanged_effective_price_preserves_fifo_priority) {
+    // Regression: when a peg's raw reference target changes but clamping against
+    // the opposite touch leaves its final effective price unchanged, it must NOT
+    // be unlinked and reinserted behind newer resting orders at that price.
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        OrderBook book(100, backend, 9000, 12000);
+        book.setKeepTrades(true);
+        Order o1(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 10000, 10);
+        Order o2(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 11000, 10);
+        // Primary peg Buy +500 ticks -> rests at 10500.
+        Order o3(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 10, "", -1, 0,
+                 PegType::PRIMARY, 500);
+        // Primary peg Sell -500 ticks -> raw target 10500, clamped above best bid 10500 -> rests at 10501.
+        Order o4(4, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 10, "", -1, 0,
+                 PegType::PRIMARY, -500);
+        // Static limit Sell at 10501 arrives AFTER order 4.
+        Order o5(5, "09:30:03", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10501, 10);
+        REQUIRE(book.addOrder(o1).ok());
+        REQUIRE(book.addOrder(o2).ok());
+        REQUIRE(book.addOrder(o3).ok());
+        REQUIRE(book.addOrder(o4).ok());
+        REQUIRE(book.addOrder(o5).ok());
+
+        Order mktBuy(6, "09:30:04", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 1);
+        auto res = book.addOrder(mktBuy);
+        REQUIRE(res.ok());
+        REQUIRE_EQ(res.filledQty, 1);
+        REQUIRE(!book.trades().empty());
+        REQUIRE_EQ(book.trades().back().sellId, 4);
+        REQUIRE(book.checkInvariants());
+    }
+}
+
+TEST_CASE(test_peg_clamped_before_ladder_bounds_buy_and_sell) {
+    // Regression: raw peg target ($112 on buy, $88 on sell) lies outside the
+    // ladder range [$90, $110], but opposing-peg clamping brings the effective
+    // price back in range ($104.99 / $95.01). All three backends must agree.
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        // Buy-side case
+        {
+            OrderBook book(100, backend, 9000, 11000);
+            book.setKeepTrades(true);
+            Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9500, 10);
+            Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 11000, 10);
+            Order sellPeg(3, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                          "", -1, 0, PegType::PRIMARY, -500);
+            Order buyPeg(4, "09:30:02", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                         "", -1, 0, PegType::PRIMARY, 800);
+            REQUIRE(book.addOrder(bid).ok());
+            REQUIRE(book.addOrder(ask).ok());
+            REQUIRE(book.addOrder(sellPeg).ok());
+            REQUIRE(book.addOrder(buyPeg).ok());
+            REQUIRE(book.cancelOrder(2, "09:30:03").ok());
+            REQUIRE(book.modifyOrder(1, 10400, 10, "09:30:04").ok());
+            Order mktSell(5, "09:30:05", OrderSide::SELL, OrderType::MARKET, TimeInForce::GTC, 0, 1);
+            auto r = book.addOrder(mktSell);
+            REQUIRE(r.ok());
+            REQUIRE_EQ(r.filledQty, 1);
+            REQUIRE_EQ(book.trades().back().priceTicks, Price(10499));
+            REQUIRE_EQ(book.trades().back().buyId, 4);
+            REQUIRE(book.checkInvariants());
+        }
+        // Mirrored sell-side case
+        {
+            OrderBook book(100, backend, 9000, 11000);
+            book.setKeepTrades(true);
+            Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9000, 10);
+            Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10500, 10);
+            Order buyPeg(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                         "", -1, 0, PegType::PRIMARY, 500);
+            Order sellPeg(4, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                          "", -1, 0, PegType::PRIMARY, -800);
+            REQUIRE(book.addOrder(bid).ok());
+            REQUIRE(book.addOrder(ask).ok());
+            REQUIRE(book.addOrder(buyPeg).ok());
+            REQUIRE(book.addOrder(sellPeg).ok());
+            REQUIRE(book.cancelOrder(1, "09:30:03").ok());
+            REQUIRE(book.modifyOrder(2, 9600, 10, "09:30:04").ok());
+            Order mktBuy(5, "09:30:05", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 1);
+            auto r = book.addOrder(mktBuy);
+            REQUIRE(r.ok());
+            REQUIRE_EQ(r.filledQty, 1);
+            REQUIRE_EQ(book.trades().back().priceTicks, Price(9501));
+            REQUIRE_EQ(book.trades().back().sellId, 4);
+            REQUIRE(book.checkInvariants());
+        }
+    }
+}
+
+TEST_CASE(test_checkpoint_sequence_overflow_guard) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    MatchingEngine engine(cfg, risk);
+    EventParser parser(cfg.tickScale);
+    auto parsed = parser.parseLine("09:30:00 LIMIT BUY 100.00 10 id=1",
+                                   std::numeric_limits<uint64_t>::max(), cfg.defaultSymbol);
+    REQUIRE(parsed.ok);
+    REQUIRE(engine.processEvent(parsed.event).status == EventStatus::ACK);
+    const std::string image = Checkpoint::save(engine);
+    auto restored = Checkpoint::load(image, cfg, risk);
+    bool threw = false;
+    try {
+        (void)restored->processLine("09:30:01 LIMIT SELL 101.00 5 id=2");
+    } catch (const std::overflow_error&) {
+        threw = true;
+    }
+    REQUIRE(threw);
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;

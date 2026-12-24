@@ -14,3 +14,7 @@
   to each block boundary. Omit `--events` with `--calibrate`.
 - The C++ library and tools can be installed with CMake. See the
   [consumer example](docs/installation.md).
+- **Checkpoint format compatibility (`LOB2`):** Checkpoints now serialize the
+  high-water event sequence number separately from `totalEvents` and bump the
+  binary magic from `LOB1` to `LOB2`. Legacy `LOB1` checkpoints are rejected on
+  load; re-record saved sessions before resuming.

@@ -1,11 +1,14 @@
 #include "app/engine.h"
 
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
 
 namespace {
@@ -170,6 +173,9 @@ void MatchingEngine::maybeWriteSnapshot(const OrderBook& book, const std::string
 }
 
 EventResult MatchingEngine::processLine(const std::string& line) {
+    if (nextSeq_ == std::numeric_limits<uint64_t>::max()) {
+        throw std::overflow_error("engine sequence number overflow");
+    }
     ++nextSeq_;
     ParseResult parsed = parser_.parseLine(line, nextSeq_, config_.defaultSymbol);
     if (!parsed.ok) {
@@ -188,6 +194,7 @@ EventResult MatchingEngine::processLine(const std::string& line) {
 // samples are comparable to the sharded runner's) report rejects through here.
 void MatchingEngine::recordParseReject(uint64_t seq, RejectReason reason) {
     ++stats_.totalEvents;
+    nextSeq_ = std::max({nextSeq_, seq, stats_.totalEvents});
     if (reason == RejectReason::NONE) return; // blank line or comment
     ++stats_.parseRejects;
     CsvWriter* writer = eventsWriter_ ? eventsWriter_ : static_cast<CsvWriter*>(&eventsCsv_);
@@ -203,6 +210,7 @@ void MatchingEngine::recordParseReject(uint64_t seq, RejectReason reason) {
 
 EventResult MatchingEngine::processEvent(const EngineEvent& ev) {
     ++stats_.totalEvents;
+    nextSeq_ = std::max({nextSeq_, ev.seq, stats_.totalEvents});
     auto& symbolBook = bookFor(ev.symbol);
     OrderBook& book = *symbolBook.book;
     symbolBook.sink->csv().setSeq(ev.seq);

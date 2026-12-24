@@ -37,12 +37,14 @@ echo '09:30:06 MARKET SELL 5' > build/next.txt
   counts and the last emitted quote for change detection.
 
 The [codec](../src/app/checkpoint.cpp) writes symbols and owners in
-sorted order. It rebuilds the indexes directly without crossing orders
-or repricing pegs against a half-loaded book. The new engine must pass
-its invariants and serialize back to exactly the same bytes. Its pricing,
-session, backend, ladder bounds and risk settings must match. Output
-handles, historical CSV rows, old trade vectors and allocator addresses
-are outside the checkpoint. Reattach writers before continuing.
+sorted order using the versioned `LOB2` binary format (legacy `LOB1`
+checkpoints are rejected; re-record saved sessions after upgrading). It
+rebuilds the indexes directly without crossing orders or repricing pegs
+against a half-loaded book. The new engine must pass its invariants and
+serialize back to exactly the same bytes. Its pricing, session, backend,
+ladder bounds and risk settings must match. Output handles, historical CSV
+rows, old trade vectors and allocator addresses are outside the checkpoint.
+Reattach writers before continuing.
 
 ## How to check it
 
