@@ -77,6 +77,10 @@ increased inventory exposure. In the primary fixed-flow case, only 10 of 200
 seeds changed terminal cash. The experiment separates losing queue rank from
 waiting for a replacement to arrive.
 
+In [ten-minute strategy simulations](docs/market-making-strategies.md), the
+queue-aware rule differed from always retaining priority just six times in
+24 million side decisions. None changed terminal cash.
+
 ## Empirical Microstructure Studies
 
 - **Historical depth reproduction ([`docs/historical.md`](docs/historical.md), [`docs/queues.md`](docs/queues.md))**: All three backends matched 10,817,087 price-and-size pairs on June 21, 2012 AAPL/GOOG LOBSTER samples (excluding opening snapshots and 149,013 newly visible levels). An order-ID audit also documented 30 executions where a known older order remained at the same displayed price, illustrating why depth matching alone cannot prove fill-level priority.
