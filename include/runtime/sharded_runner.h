@@ -28,6 +28,9 @@ void reportProgress(uint64_t count, const std::chrono::steady_clock::time_point&
 // Parallelism is bounded by the number of distinct symbols, not by --threads:
 // each symbol is owned by exactly one worker. The runner warns when shards sit
 // idle or when load is badly skewed, because both silently cap throughput.
+// The optional startup gate is for deterministic overload tests with DROP.
+// It must outlive the call. A true gate postpones consumption until release
+// or queue closure; other queue policies reject a supplied gate.
 int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, const RiskConfig& risk,
                const std::vector<int>& cpuList, bool pinCpus, int numaNode, bool ioSharded,
                RunSummary* summary, std::atomic<bool>* pauseWorkers = nullptr);

@@ -88,6 +88,13 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
         return 2;
     }
 
+    // The startup gate is used to force queue overload in a controlled test.
+    // With a blocking policy the producer could wait for a paused consumer.
+    if (pauseWorkers && policy != QueuePolicy::DROP) {
+        std::cerr << "Worker startup gate requires the drop queue policy\n";
+        return 2;
+    }
+
     struct Worker {
         size_t id{0};
         std::unique_ptr<MatchingEngine> engine;

@@ -1386,6 +1386,22 @@ TEST_CASE(test_sharded_runner_distinct_symbols_under_drop_on_overload) {
     REQUIRE_EQ(summary.distinctSymbols, kSymbols);
 }
 
+TEST_CASE(test_sharded_runner_startup_gate_requires_drop_policy) {
+    Args args;
+    args.threads = 1;
+    args.queueCapacity = 2;
+    EngineConfig cfg;
+    RiskConfig risk;
+    RunSummary summary;
+    std::atomic<bool> paused{true};
+    for (const char* policy : {"block", "throttle"}) {
+        args.queuePolicy = policy;
+        std::istringstream feed("A,09:30:00,1,BUY,100.00,10,GTC,AAPL\n"
+                                "A,09:30:00,2,BUY,100.00,10,GTC,AAPL\n");
+        REQUIRE_EQ(runSharded(feed, args, cfg, risk, {}, false, -1, false, &summary, &paused), 2);
+    }
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;
