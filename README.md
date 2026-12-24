@@ -70,17 +70,6 @@ Both commands print identical FNV-1a checksums across trades, quotes, events, an
   - Single-pass auction clearing on a 2,047-level ladder runs in 82 µs on Apple M3 (down from 13.73 ms with repeated queue scans).
   - Preallocated books eliminate steady-state order-slot and index-node heap allocations within reserved capacity (growth/rehash, unseen risk owners, and expiry maps can still allocate); see [`results/latency.md`](results/latency.md), [`results/profile.md`](results/profile.md) (54M timed ops + hardware counters), and [`results/scaling.md`](results/scaling.md) for full distributions, slower cases, memory footprints, and reproduction commands.
 
-## Does keeping queue priority pay?
-
-In a [controlled size-reduction study](docs/market-making.md), retaining priority
-increased inventory exposure. In the primary fixed-flow case, only 10 of 200
-seeds changed terminal cash. The experiment separates losing queue rank from
-waiting for a replacement to arrive.
-
-In [ten-minute strategy simulations](docs/market-making-strategies.md), the
-queue-aware rule differed from always retaining priority just six times in
-24 million side decisions. None changed terminal cash.
-
 ## Empirical Microstructure Studies
 
 - **Historical depth reproduction ([`docs/historical.md`](docs/historical.md), [`docs/queues.md`](docs/queues.md))**: All three backends matched 10,817,087 price-and-size pairs on June 21, 2012 AAPL/GOOG LOBSTER samples (excluding opening snapshots and 149,013 newly visible levels). An order-ID audit also documented 30 executions where a known older order remained at the same displayed price, illustrating why depth matching alone cannot prove fill-level priority.
