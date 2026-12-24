@@ -145,15 +145,15 @@ std::optional<PegType> EventParser::parsePeg(const std::string& s) {
 
 ParseResult EventParser::parseLine(const std::string& line, uint64_t seq,
                                    const std::string& defaultSymbol) const {
-    if (line.empty()) return {false, RejectReason::NONE, {}};
-    size_t pos = line.find_first_not_of(" \t\r\n");
-    if (pos == std::string::npos) return {false, RejectReason::NONE, {}};
-    if (line[pos] == '#') return {false, RejectReason::NONE, {}};
+    std::string_view sv(line);
+    while (!sv.empty() && sv.back() == '\r') sv.remove_suffix(1);
+    if (sv.empty()) return {false, RejectReason::NONE, {}};
+    const size_t pos = sv.find_first_not_of(" \t\r\n");
+    if (pos == std::string_view::npos) return {false, RejectReason::NONE, {}};
+    if (sv[pos] == '#') return {false, RejectReason::NONE, {}};
 
-    if (line.back() == '\r')
-        return parseLine(line.substr(0, line.find_last_not_of("\r") + 1), seq, defaultSymbol);
-    auto result = (line.size() > 1 && line[1] == ',') ? parseCompactCsvLine(line, seq, defaultSymbol)
-                                                      : parseHumanLine(line, seq, defaultSymbol);
+    auto result = (sv.size() > 1 && sv[1] == ',') ? parseCompactCsvLine(sv, seq, defaultSymbol)
+                                                  : parseHumanLine(sv, seq, defaultSymbol);
     if (!result.ok) return result;
     const auto& ev = result.event;
     if (ev.symbol.empty() || ev.symbol.find_first_of(",\"\r\n") != std::string::npos ||
@@ -164,9 +164,9 @@ ParseResult EventParser::parseLine(const std::string& line, uint64_t seq,
     return result;
 }
 
-ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
+ParseResult EventParser::parseHumanLine(std::string_view line, uint64_t seq,
                                         const std::string& defaultSymbol) const {
-    std::string_view rest(line);
+    std::string_view rest = line;
     std::string_view ts, word;
     if (!nextToken(rest, ts)) return {false, RejectReason::MALFORMED, {}};
     if (!nextToken(rest, word)) return {false, RejectReason::MALFORMED, {}};
@@ -196,7 +196,7 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
         }
         if (!haveId) return {false, RejectReason::MISSING_FIELD, {}};
         ev.type = EventType::CANCEL;
-        return {true, RejectReason::NONE, ev};
+        return {true, RejectReason::NONE, std::move(ev)};
     }
 
     if (word == "MODIFY") {
@@ -236,7 +236,7 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
         ev.targetId = idv;
         ev.newPriceTicks = px;
         ev.newQty = q;
-        return {true, RejectReason::NONE, ev};
+        return {true, RejectReason::NONE, std::move(ev)};
     }
 
     if (word == "AUCTION_OPEN" || word == "AUCTION_CLOSE") {
@@ -248,7 +248,7 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
                 return {false, RejectReason::MALFORMED, {}};
         }
         ev.type = (word == "AUCTION_OPEN") ? EventType::AUCTION_OPEN : EventType::AUCTION_CLOSE;
-        return {true, RejectReason::NONE, ev};
+        return {true, RejectReason::NONE, std::move(ev)};
     }
 
     auto maybeType = parseTypeView(word);
@@ -340,10 +340,10 @@ ParseResult EventParser::parseHumanLine(const std::string& line, uint64_t seq,
 
     ev.type = EventType::ADD;
     ev.order = std::move(o);
-    return {true, RejectReason::NONE, ev};
+    return {true, RejectReason::NONE, std::move(ev)};
 }
 
-ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t seq,
+ParseResult EventParser::parseCompactCsvLine(std::string_view line, uint64_t seq,
                                              const std::string& defaultSymbol) const {
     // Compact:
     // A,ts,id,side,price,qty[,tif[,symbol[,owner[,gtd[,peak[,peg[,peg_offset]]]]]]]
@@ -387,12 +387,12 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
         if (nparts >= 4 && !parts[3].empty()) ev.symbol.assign(parts[3]);
         ev.type = EventType::CANCEL;
         ev.targetId = idv;
-        return {true, RejectReason::NONE, ev};
+        return {true, RejectReason::NONE, std::move(ev)};
     }
     if (auction) {
         if (nparts >= 3 && !parts[2].empty()) ev.symbol.assign(parts[2]);
         ev.type = (tag == 'O') ? EventType::AUCTION_OPEN : EventType::AUCTION_CLOSE;
-        return {true, RejectReason::NONE, ev};
+        return {true, RejectReason::NONE, std::move(ev)};
     }
     if (tag == 'M') {
         if (nparts < 5) return {false, RejectReason::MALFORMED, {}};
@@ -408,7 +408,7 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
         ev.targetId = idv;
         ev.newPriceTicks = px;
         ev.newQty = q;
-        return {true, RejectReason::NONE, ev};
+        return {true, RejectReason::NONE, std::move(ev)};
     }
 
     // 'A'
@@ -466,5 +466,5 @@ ParseResult EventParser::parseCompactCsvLine(const std::string& line, uint64_t s
 
     ev.type = EventType::ADD;
     ev.order = std::move(o);
-    return {true, RejectReason::NONE, ev};
+    return {true, RejectReason::NONE, std::move(ev)};
 }

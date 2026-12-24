@@ -5,6 +5,7 @@
 #include "runtime/cli_args.h"
 #include "runtime/run_meta.h"
 
+#include <atomic>
 #include <chrono>
 #include <istream>
 #include <vector>
@@ -29,6 +30,6 @@ void reportProgress(uint64_t count, const std::chrono::steady_clock::time_point&
 // idle or when load is badly skewed, because both silently cap throughput.
 int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, const RiskConfig& risk,
                const std::vector<int>& cpuList, bool pinCpus, int numaNode, bool ioSharded,
-               RunSummary* summary);
+               RunSummary* summary, std::atomic<bool>* pauseWorkers = nullptr);
 
 #endif // SHARDED_RUNNER_H

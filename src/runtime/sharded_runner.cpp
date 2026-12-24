@@ -74,7 +74,7 @@ void reportProgress(uint64_t count, const std::chrono::steady_clock::time_point&
 
 int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, const RiskConfig& risk,
                const std::vector<int>& cpuList, bool pinCpus, int numaNode, bool ioSharded,
-               RunSummary* summary) {
+               RunSummary* summary, std::atomic<bool>* pauseWorkers) {
     QueuePolicy policy = QueuePolicy::BLOCK;
     if (args.queuePolicy == "drop")
         policy = QueuePolicy::DROP;
@@ -209,6 +209,11 @@ int runSharded(std::istream& fin, const Args& args, const EngineConfig& cfg, con
                     latencyWriter = &latencyCsv;
                 }
 
+                if (pauseWorkers) {
+                    while (pauseWorkers->load(std::memory_order_acquire) && !wptr->queue->closed()) {
+                        std::this_thread::yield();
+                    }
+                }
                 EngineEvent ev;
                 while (true) {
                     // Read close first. Observing the release synchronizes with all
