@@ -25,6 +25,8 @@ public:
                        Price ladderMin = 0, Price ladderMax = 0, size_t orderPoolBytes = 0,
                        size_t orderPoolOrders = 0);
     ~OrderBook();
+    OrderBook(const OrderBook&) = delete;
+    OrderBook& operator=(const OrderBook&) = delete;
 
     // Direct API
     //
@@ -494,9 +496,19 @@ private:
     // Auto id if feed doesn't provide one
     int64_t nextOrderId_{1};
     std::set<int> peggedIds_;
+    struct PendingPegMove {
+        int id;
+        OrderIdx idx;
+        OrderSide side;
+        Price oldPx;
+        Price targetPx;
+    };
     // Reused across repricing passes. Never part of the saved book state.
     std::vector<std::pair<OrderSide, Price>> pegLevels_;
     std::vector<int> pegPriority_;
+    std::vector<PendingPegMove> pegCandidates_;
+    std::vector<PendingPegMove> pegActualMoves_;
+    std::vector<int> pegUnpriceable_;
     std::vector<int> pegToErase_;
 
     // Price tick scale (ticks per $1.0)

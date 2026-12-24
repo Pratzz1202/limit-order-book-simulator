@@ -10,7 +10,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <vector>
+
+static_assert(!std::is_copy_constructible_v<OrderBook>,
+              "OrderBook holds internal iterators and must not be copied");
+static_assert(!std::is_copy_assignable_v<OrderBook>,
+              "OrderBook holds internal iterators and must not be copy-assigned");
 
 struct TestCase {
     const char* name;
