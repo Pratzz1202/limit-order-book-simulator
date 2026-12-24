@@ -163,6 +163,9 @@ if(ORDERBOOK_BUILD_TESTS)
       add_test(NAME recovery
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_recover.py
                 $<TARGET_FILE:orderbook_recover>)
+      add_test(NAME strategy_study
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_strategies.py
+                $<TARGET_FILE:strategy_study>)
       add_test(NAME priority_study
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_priority_study.py
                 $<TARGET_FILE:market_making_study>)

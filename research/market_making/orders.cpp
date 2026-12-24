@@ -32,7 +32,8 @@ void Session::report(std::function<void()> apply) {
     });
 }
 void Session::opened(int s, int id, int qty) {
-    live_[index(s)] = {id, clock.now(), false};
+    live_[index(s)] = {id, clock.now(), false, stats.admissions.size()};
+    stats.admissions.push_back({s, clock.now(), view_.market, {}});
     stats.accepted += qty;
     if (gapStart_[index(s)] >= 0) {
         stats.gap = clock.now() - gapStart_[index(s)];
@@ -83,6 +84,7 @@ void Session::fill(Trade f) {
     require(l.id == f.maker, "untracked own fill");
     ledger.fill(clock.now(), s * f.qty, f.price * cent, Role::Maker);
     if (!l.filled) {
+        stats.admissions[l.admission].firstFill = ledger.fills.size() - 1;
         stats.waits.push_back(clock.now() - l.since);
         l.filled = true;
     }
@@ -126,20 +128,23 @@ bool Session::submit(int s, Price px, int qty) {
     });
     return true;
 }
-bool Session::edit(int s, Action action, int target) {
+bool Session::edit(int s, Action action, int target, Price replacement) {
     auto& q = view_.quotes[index(s)];
     if ((closing_ && action != Action::Pull) || action == Action::Unchanged || q.pending || !q.id ||
         target < 0 || target > q.remaining)
+        return false;
+    if (replacement && (action != Action::Rejoin || replacement < lowPrice || replacement > highPrice))
         return false;
     if (!target) action = Action::Pull;
     const int id = q.id, token = ++nextRequest_;
     q.pending = token;
     ++stats.requests;
-    clock.after(delays_.edit, Phase::Arrival,
-                [this, s, id, token, action, target] { arriveEdit(s, id, token, action, target); });
+    clock.after(delays_.edit, Phase::Arrival, [this, s, id, token, action, target, replacement] {
+        arriveEdit(s, id, token, action, target, replacement);
+    });
     return true;
 }
-void Session::arriveEdit(int s, int id, int token, Action action, int target) {
+void Session::arriveEdit(int s, int id, int token, Action action, int target, Price replacement) {
     const int live = venue.leaves(id);
     const int desired = std::min(live, target);
     const Price px = live ? venue.orders().at(id).price : 0;
@@ -166,14 +171,14 @@ void Session::arriveEdit(int s, int id, int token, Action action, int target) {
                 gapStart_[index(s)] = clock.now();
         }
     }
-    report([this, s, id, token, px, desired, successor, action] {
+    report([this, s, id, token, px, desired, successor, action, replacement] {
         auto& q = view_.quotes[index(s)];
         if (q.id != id || q.pending != token) return;
         q = successor ? Quote{successor, desired, px, 0} : Quote{};
         if (closing_)
             closeSide(s);
         else if (action == Action::Rejoin && desired) {
-            if (!submit(s, px, desired)) ++stats.rejected;
+            if (!submit(s, replacement ? replacement : px, desired)) ++stats.rejected;
         }
     });
     publish();

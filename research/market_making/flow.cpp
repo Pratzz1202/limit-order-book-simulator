@@ -9,33 +9,35 @@ namespace {
 double unit(std::mt19937_64& r) {
     return (static_cast<double>(r() >> 12) + 0.5) * 0x1p-52;
 }
-template <typename Fn> void poisson(Tape& events, unsigned seed, unsigned stream, double rate, Fn make) {
+template <typename Fn>
+void poisson(Tape& events, unsigned seed, unsigned stream, double rate, Time until, Fn make) {
     std::mt19937_64 times((uint64_t(seed) << 32) + stream);
     std::mt19937_64 marks((uint64_t(seed) << 32) + stream + 100);
     Time t = 0;
     for (;;) {
         t += 1 + static_cast<Time>(-std::log(unit(times)) * second / rate);
-        if (t > endTime) break;
+        if (t > until) break;
         events.push_back(make(t, marks));
     }
 }
 } // namespace
-Tape shocks(unsigned seed, Regime regime, int side, bool adverse) {
+Tape shocks(unsigned seed, Regime regime, int side, bool adverse, Time until) {
     Tape events;
     double rate = regime == Regime::Calm ? 1 : (regime == Regime::Volatile ? 8 : 3);
     double drift = regime == Regime::Up ? 0.10 : (regime == Regime::Down ? -0.10 : 0);
-    poisson(events, seed, 1, rate, [&](Time t, auto& r) {
+    poisson(events, seed, 1, rate, until, [&](Time t, auto& r) {
         int sign = side * (unit(r) < 0.5 + side * drift ? buy : sell);
         bool informed = unit(r) < 0.5;
         return Event{t, Kind::Jump, sign, adverse && informed ? 20 : 0};
     });
-    poisson(events, seed, 2, 20, [&](Time t, auto& r) {
+    poisson(events, seed, 2, 20, until, [&](Time t, auto& r) {
         int sign = side * (unit(r) < 0.5 ? buy : sell);
         double u = unit(r);
         return Event{t, Kind::Take, sign, u < 0.4 ? 5 : u < 0.75 ? 20 : u < 0.95 ? 50 : 100};
     });
-    poisson(events, seed, 3, 30, [](Time t, auto& r) { return Event{t, Kind::Pick, 0, 0, 0, 0, r()}; });
-    for (Time t = 20'000'000; t <= endTime; t += 20'000'000)
+    poisson(events, seed, 3, 30, until,
+            [](Time t, auto& r) { return Event{t, Kind::Pick, 0, 0, 0, 0, r()}; });
+    for (Time t = 20'000'000; t <= until; t += 20'000'000)
         events.push_back({t, Kind::Refresh});
     std::stable_sort(events.begin(), events.end(), [](auto& a, auto& b) { return a.t < b.t; });
     return events;

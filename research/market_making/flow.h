@@ -26,7 +26,7 @@ struct Flow {
     void apply(const Event& event);
     void refresh(Time t);
 };
-Tape shocks(unsigned seed, Regime regime, int side, bool adverse);
+Tape shocks(unsigned seed, Regime regime, int side, bool adverse, Time until = endTime);
 Tape fixedTape(const Tape& events, int side, int ahead);
 struct Result {
     Ledger ledger;

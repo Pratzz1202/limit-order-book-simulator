@@ -1,0 +1,11 @@
+{
+  "development": [0, 19],
+  "test": [2000, 2049],
+  "seconds": 600,
+  "primary": ["S4", "S2"],
+  "comparisons": [
+    ["S2", "S1"], ["S3", "S1"], ["S4", "keep"], ["S4", "reset"],
+    ["keep", "reset"], ["reset", "S2"], ["S5", "S4"], ["S5", "filter"],
+    ["S5", "random"], ["improve", "S3"]
+  ]
+}
