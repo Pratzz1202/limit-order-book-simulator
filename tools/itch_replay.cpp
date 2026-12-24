@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -83,12 +84,14 @@ struct Args {
     size_t checkEvery{0};
     uint64_t limit{0};
     size_t orderPoolOrders{0};
+    bool strictUniqueRefs{false};
 };
 
 void usage(const char* prog) {
     std::cerr << "Usage: " << prog << " <itch50.bin> [--symbol SYM] [--backend map|flat|ladder]\n"
               << "  [--ladder-min PX] [--ladder-max PX] [--order-pool-orders N]\n"
-              << "  [--check-invariants-every N] [--limit N]\n";
+              << "  [--check-invariants-every N] [--limit N]\n"
+              << "  [--strict-unique-refs] (enforce day-wide order_ref uniqueness; O(total orders) RAM)\n";
 }
 
 Args parseArgs(int argc, char* argv[]) {
@@ -116,6 +119,8 @@ Args parseArgs(int argc, char* argv[]) {
             a.checkEvery = std::stoull(need("--check-invariants-every"));
         } else if (s == "--limit") {
             a.limit = std::stoull(need("--limit"));
+        } else if (s == "--strict-unique-refs") {
+            a.strictUniqueRefs = true;
         } else if (!s.empty() && s[0] == '-') {
             throw std::invalid_argument("unknown option: " + s);
         } else if (a.inputPath.empty()) {
@@ -179,7 +184,12 @@ private:
             in_.read(reinterpret_cast<char*>(buf_.data() + end_),
                      static_cast<std::streamsize>(buf_.size() - end_));
             const auto got = static_cast<size_t>(in_.gcount());
-            if (got == 0) return false;
+            if (got == 0) {
+                if (in_.bad() || (!in_.eof() && in_.fail())) {
+                    throw std::runtime_error("I/O error reading ITCH 5.0 stream");
+                }
+                return false;
+            }
             end_ += got;
         }
         return true;
@@ -206,15 +216,43 @@ int main(int argc, char* argv[]) try {
     else
         throw std::invalid_argument("invalid backend: " + args.backend);
 
+    std::error_code fsEc;
+    if (std::filesystem::is_directory(args.inputPath, fsEc)) {
+        throw std::runtime_error("ITCH input path is a directory: " + args.inputPath);
+    }
     std::ifstream fin(args.inputPath, std::ios::binary);
     if (!fin) throw std::runtime_error("cannot open ITCH file: " + args.inputPath);
 
     constexpr int64_t kItchTickScale = 10000;
     std::unordered_map<uint16_t, std::string> locateToSymbol;
+    std::unordered_map<std::string, uint16_t> symbolToLocate;
     std::unordered_set<uint16_t> filteredLocates;
     std::unordered_map<uint16_t, std::unique_ptr<OrderBook>> books;
     std::unordered_map<uint64_t, LiveOrder> liveOrders;
     liveOrders.reserve(args.orderPoolOrders ? args.orderPoolOrders : 65536);
+    std::unordered_set<uint64_t> seenOrderRefs;
+    if (args.strictUniqueRefs) {
+        seenOrderRefs.reserve(args.orderPoolOrders ? args.orderPoolOrders : 65536);
+    }
+
+    auto registerSymbolLocate = [&](uint16_t locate, const std::string& sym, char type) {
+        if (sym.empty()) {
+            throw std::runtime_error(std::string("empty ITCH '") + type +
+                                     "' stock symbol for stock_locate " + std::to_string(locate));
+        }
+        auto [locIt, locInserted] = locateToSymbol.emplace(locate, sym);
+        if (!locInserted && locIt->second != sym) {
+            throw std::runtime_error(std::string("ITCH '") + type + "' stock symbol mismatch ('" +
+                                     sym + "' vs directory '" + locIt->second +
+                                     "') for stock_locate " + std::to_string(locate));
+        }
+        auto [symIt, symInserted] = symbolToLocate.emplace(sym, locate);
+        if (!symInserted && symIt->second != locate) {
+            throw std::runtime_error(std::string("ITCH '") + type + "' duplicate symbol '" + sym +
+                                     "' assigned to stock_locate " + std::to_string(locate) +
+                                     " (already assigned to " + std::to_string(symIt->second) + ")");
+        }
+    };
 
     auto getBook = [&](uint16_t locate) -> OrderBook& {
         auto it = books.find(locate);
@@ -262,35 +300,31 @@ int main(int argc, char* argv[]) try {
     while ((!args.limit || totalMsgs < args.limit) && reader.next(msg, len)) {
         ++totalMsgs;
         const char type = static_cast<char>(msg[0]);
+        if (len < 11) {
+            throw std::runtime_error(std::string("truncated ITCH 5.0 common header for '") + type +
+                                     "' message: got " + std::to_string(len) + " bytes");
+        }
         const uint16_t wantLen = expectedFixedLength(type);
         if (wantLen != 0 && len != wantLen) {
             throw std::runtime_error(std::string("invalid ITCH 5.0 '") + type +
                                      "' message length: got " + std::to_string(len) +
                                      ", expected " + std::to_string(wantLen));
         }
-        uint64_t tsNs = 0;
-        if (len >= 11) {
-            tsNs = be48(msg + 5);
-            if (tsNs >= kNsPerDay) {
-                throw std::runtime_error("ITCH 5.0 timestamp outside trading day: " +
-                                         std::to_string(tsNs) + " ns");
-            }
-            if (!hasTs) {
-                firstTsNs = tsNs;
-                hasTs = true;
-            }
-            lastTsNs = tsNs;
+        const uint64_t tsNs = be48(msg + 5);
+        if (tsNs >= kNsPerDay) {
+            throw std::runtime_error("ITCH 5.0 timestamp outside trading day: " +
+                                     std::to_string(tsNs) + " ns");
         }
+        if (!hasTs) {
+            firstTsNs = tsNs;
+            hasTs = true;
+        }
+        lastTsNs = tsNs;
 
         if (type == 'R') {
             const uint16_t locate = be16(msg + 1);
             const std::string sym = trimStock(msg + 11);
-            auto [it, inserted] = locateToSymbol.emplace(locate, sym);
-            if (!inserted && it->second != sym) {
-                throw std::runtime_error("conflicting ITCH 'R' stock directory symbol ('" + sym +
-                                         "' vs '" + it->second + "') for stock_locate " +
-                                         std::to_string(locate));
-            }
+            registerSymbolLocate(locate, sym, type);
             if (!args.symbolFilter.empty() && sym == args.symbolFilter) {
                 filteredLocates.insert(locate);
             }
@@ -300,17 +334,7 @@ int main(int argc, char* argv[]) try {
         if (type == 'A' || type == 'F') {
             const uint16_t locate = be16(msg + 1);
             const std::string sym = trimStock(msg + 24);
-            auto symIt = locateToSymbol.find(locate);
-            if (symIt != locateToSymbol.end()) {
-                if (symIt->second != sym) {
-                    throw std::runtime_error("ITCH '" + std::string(1, type) +
-                                             "' stock symbol mismatch ('" + sym +
-                                             "' vs directory '" + symIt->second +
-                                             "') for stock_locate " + std::to_string(locate));
-                }
-            } else {
-                locateToSymbol.emplace(locate, sym);
-            }
+            registerSymbolLocate(locate, sym, type);
             if (!args.symbolFilter.empty()) {
                 if (sym != args.symbolFilter) {
                     ++skipped;
@@ -321,6 +345,9 @@ int main(int argc, char* argv[]) try {
             const uint64_t ref = be64(msg + 11);
             if (liveOrders.contains(ref)) {
                 throw std::runtime_error("duplicate ITCH order_ref: " + std::to_string(ref));
+            }
+            if (args.strictUniqueRefs && !seenOrderRefs.insert(ref).second) {
+                throw std::runtime_error("reused retired ITCH order_ref: " + std::to_string(ref));
             }
             const char sideChar = static_cast<char>(msg[19]);
             const uint32_t shares = be32(msg + 20);
@@ -475,6 +502,10 @@ int main(int argc, char* argv[]) try {
             }
             if (liveOrders.contains(newRef)) {
                 throw std::runtime_error("duplicate replacement ITCH order_ref: " +
+                                         std::to_string(newRef));
+            }
+            if (args.strictUniqueRefs && !seenOrderRefs.insert(newRef).second) {
+                throw std::runtime_error("reused retired replacement ITCH order_ref: " +
                                          std::to_string(newRef));
             }
             if (shares == 0 || shares > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||

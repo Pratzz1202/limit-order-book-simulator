@@ -281,6 +281,48 @@ def main() -> int:
         )
         expect_failure(binary, bad_oversized_exec, [], "invalid ITCH 5.0 'E' message length")
 
+        # (l) Same symbol assigned to two different stock locates
+        bad_dup_sym = tmp / "bad_dup_sym.itch"
+        bad_dup_sym.write_bytes(
+            msg_stock_directory(1, "AAPL") + msg_stock_directory(2, "AAPL")
+        )
+        expect_failure(binary, bad_dup_sym, [], "duplicate symbol 'AAPL'")
+
+        # (m) Empty stock symbol on R or A
+        bad_empty_sym = tmp / "bad_empty_sym.itch"
+        bad_empty_sym.write_bytes(msg_stock_directory(1, ""))
+        expect_failure(binary, bad_empty_sym, [], "empty ITCH 'R' stock symbol")
+
+        # (n) Truncated 1-byte unsupported message (e.g. 'H') must fail common header check
+        bad_short_h = tmp / "bad_short_h.itch"
+        bad_short_h.write_bytes(frame(b"H"))
+        expect_failure(binary, bad_short_h, [], "truncated ITCH 5.0 common header")
+
+        # (o) Directory supplied as input file must fail loudly (not 0 messages)
+        expect_failure(binary, tmp, [], "is a directory")
+
+        # (p) Day-wide order_ref uniqueness under --strict-unique-refs (reuse after D or U)
+        bad_reuse_del = tmp / "bad_reuse_del.itch"
+        bad_reuse_del.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + msg_delete(1, 1001)
+            + msg_add(1, 1001, b"B", 50, "AAPL", 1500000)
+        )
+        expect_failure(binary, bad_reuse_del, ["--strict-unique-refs"], "reused retired ITCH order_ref")
+
+        bad_reuse_rep = tmp / "bad_reuse_rep.itch"
+        bad_reuse_rep.write_bytes(
+            msg_stock_directory(1, "AAPL")
+            + msg_add(1, 1001, b"B", 100, "AAPL", 1500000)
+            + msg_delete(1, 1001)
+            + msg_add(1, 1002, b"B", 100, "AAPL", 1500000)
+            + msg_replace(1, 1002, 1001, 50, 1500100)
+        )
+        expect_failure(
+            binary, bad_reuse_rep, ["--strict-unique-refs"], "reused retired replacement ITCH order_ref"
+        )
+
     return 0
 
 
