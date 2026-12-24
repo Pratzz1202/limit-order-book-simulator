@@ -46,6 +46,12 @@ Replay a standard 2-byte big-endian length-prefixed ITCH 5.0 feed directly into 
 ./build/itch_replay path/to/itch50.bin --symbol AAPL --backend flat --check-invariants-every 10000
 ```
 
+Use `--strict-unique-refs` to check reference uniqueness across every consumed
+message, including filtered-out symbols. This requires memory proportional to
+the number of order references seen. The default tracks live references only.
+The tool reconstructs displayed depth. It does not reconstruct trade prices or
+aggressor identities from execution messages.
+
 ### Deterministic checkpoint & recovery
 
 ```sh

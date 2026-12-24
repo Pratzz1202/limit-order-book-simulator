@@ -254,6 +254,19 @@ int main(int argc, char* argv[]) try {
         }
     };
 
+    // Validate new references across the entire consumed stream, including
+    // orders whose symbols are excluded from book reconstruction.
+    auto rememberRef = [&](uint64_t ref, bool replacement) {
+        if (!args.strictUniqueRefs || seenOrderRefs.insert(ref).second) return;
+        const char* message = replacement ? "reused retired replacement ITCH order_ref: "
+                                          : "reused retired ITCH order_ref: ";
+        if (liveOrders.contains(ref)) {
+            message = replacement ? "duplicate replacement ITCH order_ref: "
+                                  : "duplicate ITCH order_ref: ";
+        }
+        throw std::runtime_error(std::string(message) + std::to_string(ref));
+    };
+
     auto getBook = [&](uint16_t locate) -> OrderBook& {
         auto it = books.find(locate);
         if (it != books.end()) return *it->second;
@@ -335,6 +348,8 @@ int main(int argc, char* argv[]) try {
             const uint16_t locate = be16(msg + 1);
             const std::string sym = trimStock(msg + 24);
             registerSymbolLocate(locate, sym, type);
+            const uint64_t ref = be64(msg + 11);
+            rememberRef(ref, false);
             if (!args.symbolFilter.empty()) {
                 if (sym != args.symbolFilter) {
                     ++skipped;
@@ -342,12 +357,8 @@ int main(int argc, char* argv[]) try {
                 }
                 filteredLocates.insert(locate);
             }
-            const uint64_t ref = be64(msg + 11);
             if (liveOrders.contains(ref)) {
                 throw std::runtime_error("duplicate ITCH order_ref: " + std::to_string(ref));
-            }
-            if (args.strictUniqueRefs && !seenOrderRefs.insert(ref).second) {
-                throw std::runtime_error("reused retired ITCH order_ref: " + std::to_string(ref));
             }
             const char sideChar = static_cast<char>(msg[19]);
             const uint32_t shares = be32(msg + 20);
@@ -478,6 +489,11 @@ int main(int argc, char* argv[]) try {
             const uint16_t locate = be16(msg + 1);
             const uint64_t origRef = be64(msg + 11);
             const uint64_t newRef = be64(msg + 19);
+            if (args.strictUniqueRefs && newRef == origRef) {
+                throw std::runtime_error("ITCH 'U' reuses original order_ref: " +
+                                         std::to_string(origRef));
+            }
+            rememberRef(newRef, true);
             const uint32_t shares = be32(msg + 27);
             const uint32_t price4 = be32(msg + 31);
             auto it = liveOrders.find(origRef);
@@ -502,10 +518,6 @@ int main(int argc, char* argv[]) try {
             }
             if (liveOrders.contains(newRef)) {
                 throw std::runtime_error("duplicate replacement ITCH order_ref: " +
-                                         std::to_string(newRef));
-            }
-            if (args.strictUniqueRefs && !seenOrderRefs.insert(newRef).second) {
-                throw std::runtime_error("reused retired replacement ITCH order_ref: " +
                                          std::to_string(newRef));
             }
             if (shares == 0 || shares > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||

@@ -323,6 +323,46 @@ def main() -> int:
             binary, bad_reuse_rep, ["--strict-unique-refs"], "reused retired replacement ITCH order_ref"
         )
 
+        # Strict reference validation covers the entire consumed feed even
+        # when reconstruction is restricted to a single symbol.
+        directories = msg_stock_directory(1, "AAPL") + msg_stock_directory(2, "MSFT")
+        strict_filter = ["--symbol", "AAPL", "--strict-unique-refs"]
+        cross_ref = tmp / "cross_symbol_ref.itch"
+        cross_ref.write_bytes(
+            directories + msg_add(2, 1001, b"B", 10, "MSFT", 3000000)
+            + msg_delete(2, 1001) + msg_add(1, 1001, b"B", 10, "AAPL", 1500000)
+        )
+        expect_failure(binary, cross_ref, strict_filter, "reused retired ITCH order_ref")
+
+        cross_mpid = tmp / "cross_symbol_mpid.itch"
+        cross_mpid.write_bytes(
+            directories + msg_add(1, 1001, b"B", 10, "AAPL", 1500000)
+            + msg_add_mpid(2, 1001, b"B", 10, "MSFT", 3000000, b"NSDQ")
+        )
+        expect_failure(binary, cross_mpid, strict_filter, "duplicate ITCH order_ref")
+
+        cross_replace = tmp / "cross_symbol_replace.itch"
+        cross_replace.write_bytes(
+            directories + msg_add(2, 1001, b"B", 10, "MSFT", 3000000)
+            + msg_replace(2, 1001, 1002, 10, 3000100)
+            + msg_add(1, 1002, b"B", 10, "AAPL", 1500000)
+        )
+        expect_failure(binary, cross_replace, strict_filter, "reused retired ITCH order_ref")
+
+        filtered_replace = tmp / "filtered_replace.itch"
+        filtered_replace.write_bytes(
+            directories + msg_add(1, 1001, b"B", 10, "AAPL", 1500000)
+            + msg_add(2, 1002, b"B", 10, "MSFT", 3000000)
+            + msg_replace(2, 1002, 1001, 10, 3000100)
+        )
+        expect_failure(binary, filtered_replace, strict_filter, "duplicate replacement ITCH order_ref")
+
+        # The well-formed multi-symbol stream remains valid in strict mode.
+        result = subprocess.run(
+            [binary, str(itch_path), *strict_filter], capture_output=True, text=True, check=True
+        )
+        assert "books=1" in result.stdout, result.stdout
+
     return 0
 
 
