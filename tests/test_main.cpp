@@ -1444,6 +1444,82 @@ TEST_CASE(test_peg_unchanged_effective_price_preserves_fifo_priority) {
     }
 }
 
+TEST_CASE(test_peg_clamped_before_ladder_bounds_buy_and_sell) {
+    // Regression: raw peg target ($112 on buy, $88 on sell) lies outside the
+    // ladder range [$90, $110], but opposing-peg clamping brings the effective
+    // price back in range ($104.99 / $95.01). All three backends must agree.
+    for (auto backend : {BookBackend::MAP, BookBackend::FLAT, BookBackend::LADDER}) {
+        // Buy-side case
+        {
+            OrderBook book(100, backend, 9000, 11000);
+            book.setKeepTrades(true);
+            Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9500, 10);
+            Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 11000, 10);
+            Order sellPeg(3, "09:30:01", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                          "", -1, 0, PegType::PRIMARY, -500);
+            Order buyPeg(4, "09:30:02", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                         "", -1, 0, PegType::PRIMARY, 800);
+            REQUIRE(book.addOrder(bid).ok());
+            REQUIRE(book.addOrder(ask).ok());
+            REQUIRE(book.addOrder(sellPeg).ok());
+            REQUIRE(book.addOrder(buyPeg).ok());
+            REQUIRE(book.cancelOrder(2, "09:30:03").ok());
+            REQUIRE(book.modifyOrder(1, 10400, 10, "09:30:04").ok());
+            Order mktSell(5, "09:30:05", OrderSide::SELL, OrderType::MARKET, TimeInForce::GTC, 0, 1);
+            auto r = book.addOrder(mktSell);
+            REQUIRE(r.ok());
+            REQUIRE_EQ(r.filledQty, 1);
+            REQUIRE_EQ(book.trades().back().priceTicks, Price(10499));
+            REQUIRE_EQ(book.trades().back().buyId, 4);
+            REQUIRE(book.checkInvariants());
+        }
+        // Mirrored sell-side case
+        {
+            OrderBook book(100, backend, 9000, 11000);
+            book.setKeepTrades(true);
+            Order bid(1, "09:30:00", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 9000, 10);
+            Order ask(2, "09:30:00", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 10500, 10);
+            Order buyPeg(3, "09:30:01", OrderSide::BUY, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                         "", -1, 0, PegType::PRIMARY, 500);
+            Order sellPeg(4, "09:30:02", OrderSide::SELL, OrderType::LIMIT, TimeInForce::GTC, 0, 5,
+                          "", -1, 0, PegType::PRIMARY, -800);
+            REQUIRE(book.addOrder(bid).ok());
+            REQUIRE(book.addOrder(ask).ok());
+            REQUIRE(book.addOrder(buyPeg).ok());
+            REQUIRE(book.addOrder(sellPeg).ok());
+            REQUIRE(book.cancelOrder(1, "09:30:03").ok());
+            REQUIRE(book.modifyOrder(2, 9600, 10, "09:30:04").ok());
+            Order mktBuy(5, "09:30:05", OrderSide::BUY, OrderType::MARKET, TimeInForce::GTC, 0, 1);
+            auto r = book.addOrder(mktBuy);
+            REQUIRE(r.ok());
+            REQUIRE_EQ(r.filledQty, 1);
+            REQUIRE_EQ(book.trades().back().priceTicks, Price(9501));
+            REQUIRE_EQ(book.trades().back().sellId, 4);
+            REQUIRE(book.checkInvariants());
+        }
+    }
+}
+
+TEST_CASE(test_checkpoint_sequence_overflow_guard) {
+    EngineConfig cfg;
+    RiskConfig risk;
+    MatchingEngine engine(cfg, risk);
+    EventParser parser(cfg.tickScale);
+    auto parsed = parser.parseLine("09:30:00 LIMIT BUY 100.00 10 id=1",
+                                   std::numeric_limits<uint64_t>::max(), cfg.defaultSymbol);
+    REQUIRE(parsed.ok);
+    REQUIRE(engine.processEvent(parsed.event).status == EventStatus::ACK);
+    const std::string image = Checkpoint::save(engine);
+    auto restored = Checkpoint::load(image, cfg, risk);
+    bool threw = false;
+    try {
+        (void)restored->processLine("09:30:01 LIMIT SELL 101.00 5 id=2");
+    } catch (const std::overflow_error&) {
+        threw = true;
+    }
+    REQUIRE(threw);
+}
+
 int main() {
     int passed = 0;
     std::vector<std::string> failures;

@@ -6,7 +6,9 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
 
 namespace {
@@ -171,6 +173,9 @@ void MatchingEngine::maybeWriteSnapshot(const OrderBook& book, const std::string
 }
 
 EventResult MatchingEngine::processLine(const std::string& line) {
+    if (nextSeq_ == std::numeric_limits<uint64_t>::max()) {
+        throw std::overflow_error("engine sequence number overflow");
+    }
     ++nextSeq_;
     ParseResult parsed = parser_.parseLine(line, nextSeq_, config_.defaultSymbol);
     if (!parsed.ok) {

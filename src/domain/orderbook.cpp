@@ -1212,10 +1212,13 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             if (!other) return std::nullopt;
             ref = (*same + *other) / 2;
         }
-        Price px = ref + static_cast<Price>(offsetTicks);
+        const __int128_t wide = static_cast<__int128_t>(ref) + static_cast<__int128_t>(offsetTicks);
+        if (wide < std::numeric_limits<Price>::min() || wide > std::numeric_limits<Price>::max()) {
+            return std::nullopt;
+        }
+        Price px = static_cast<Price>(wide);
         if (side == OrderSide::BUY && refAsk && px >= *refAsk) px = *refAsk - 1;
         if (side == OrderSide::SELL && refBid && px <= *refBid) px = *refBid + 1;
-        if (px <= 0 || px > std::numeric_limits<Price>::max() / 2) return std::nullopt;
         return px;
     };
 
@@ -1228,7 +1231,6 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     };
     std::vector<PendingMove> candidates;
     std::vector<PendingMove> actualMoves;
-    std::vector<PendingMove> evictMoves;
     std::vector<int> unpriceable;
     std::vector<int> toErase;
 
@@ -1243,7 +1245,8 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
     };
 
     // Phase 1: classify each peg without mutating the book yet so we can check
-    // final clamped prices before unlinking anything.
+    // final clamped prices (including opposing-peg clamping) before applying
+    // ladder range bounds or unlinking anything.
     for (size_t pos = 0; pos < count; ++pos) {
         const int id = count == 1 ? *peggedIds_.begin() : pegPriority_.at(pos);
         auto it = idIndex_.find(id);
@@ -1260,21 +1263,18 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             continue;
         }
         auto maybePx = rawTarget(side, peg, store_.pegOffset[idx]);
-        if (!maybePx || !priceInRange(*maybePx)) {
+        if (!maybePx) {
             unpriceable.push_back(id);
-            foldSimBest(side, oldPx);
-            continue;
-        }
-        if (*maybePx == oldPx) {
             foldSimBest(side, oldPx);
             continue;
         }
         candidates.push_back({id, idx, side, oldPx, *maybePx});
     }
 
-    // Phase 2: resolve final clamped prices in priority order. Only pegs whose
-    // final effective price actually changes are unlinked and reinserted; pegs
-    // that clamp back to their existing price keep their FIFO queue position.
+    // Phase 2: resolve final clamped prices in priority order. Apply ladder
+    // range bounds only after clamping against the simulated opposite touch.
+    // Only pegs whose final effective price actually changes are unlinked and
+    // reinserted; pegs that clamp back to their existing price keep FIFO priority.
     for (const auto& c : candidates) {
         Price newPx = c.targetPx;
         if (c.side == OrderSide::BUY && simBestAsk != std::numeric_limits<Price>::max() &&
@@ -1285,7 +1285,8 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
             newPx = simBestBid + 1;
         }
         if (!priceInRange(newPx)) {
-            evictMoves.push_back(c);
+            unpriceable.push_back(c.id);
+            foldSimBest(c.side, c.oldPx);
             continue;
         }
         if (newPx == c.oldPx) {
@@ -1294,18 +1295,6 @@ template <typename Pair> void OrderBook::repricePeggedOrders(Pair& sides) {
         }
         actualMoves.push_back({c.id, c.idx, c.side, c.oldPx, newPx});
         foldSimBest(c.side, newPx);
-    }
-
-    for (const auto& e : evictMoves) {
-        auto& book = (e.side == OrderSide::BUY) ? bidsOf(sides) : asksOf(sides);
-        if (auto* lvl = book.find(e.oldPx)) {
-            levelRemove(*lvl, e.idx);
-            if (levelEmpty(*lvl)) book.erase(e.oldPx);
-        }
-        idIndex_.erase(e.id);
-        removeExpiryIndex(e.id);
-        store_.free(e.idx);
-        toErase.push_back(e.id);
     }
 
     for (const auto& m : actualMoves) {
