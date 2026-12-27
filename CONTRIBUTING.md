@@ -11,7 +11,7 @@ trade, depth or rejection. Remove credentials and restricted market data.
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORDERBOOK_WERROR=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure
+(cd build && ctest --output-on-failure)
 python3 scripts/check_layering.py
 ```
 

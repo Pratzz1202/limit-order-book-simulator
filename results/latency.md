@@ -1,13 +1,35 @@
-# What does reserving orders buy?
+# Heap allocations during order replacement
 
-A preallocated order store used to leave one heap request per insert
-in the ID index. Its hash nodes duplicated the price and side already
-stored in each order slot. The index now stores only the slot number.
-A book with preallocated slots also reuses index nodes through a
-single-writer memory pool. Books without a reservation still release
-nodes to the ordinary allocator.
+## Current implementation
 
-## Seven paired trials
+The [order ID index](../include/domain/orderbook.h) uses an open-addressed
+table. Each entry maps an ID to an order slot. Deleting an ID shifts
+entries back to keep lookups valid. There is no heap node per entry.
+
+The [one-price benchmark](../bench/latency.cpp) starts with 65,536 live
+orders. After one warmup pass, it runs **131,072 cancel-and-reinsert pairs**
+in shuffled ID order. The C++ allocation counter recorded **zero heap
+requests** in that loop on [revision 4f055b3](https://github.com/Pratzz1202/limit-order-book-simulator/commit/4f055b3f6348907ee82aa0f53129c481940d032b),
+both with and without an explicit reservation. Both tables had reached the
+required capacity before measurement.
+
+Run the [Release build](../README.md#run-a-trade) first. The two rows
+differ in the `reserved` field. Compare `setup_bytes` and `allocations`
+separately.
+
+```sh
+./build/orderbook_latency_bench | grep -E '^live,|^65536,cancel_add,shuffled,'
+```
+
+The test reuses existing IDs at one price. A growing table, a new owner
+or an expiring order can still allocate.
+
+## Historical comparison of pooled and unpooled nodes
+
+The earlier index allocated a node on each insert. Revision `685aa60`
+reduced the stored value to the slot number and reused nodes through a
+single-writer memory pool on reserved books. The following timings and
+allocation counts apply only to the two revisions listed below.
 
 Each row reports the median of seven trial means and the median of
 seven within-trial percentiles, in nanoseconds. Each trial has 131,072
@@ -38,17 +60,18 @@ not measure peak resident memory. Pool storage can persist for the
 book's lifetime.
 
 In each reserved cancel/add and fill/add trial, 131,072 heap requests
-became zero after warmup. Reductions already needed zero. Unreserved
-cancel/add still allocates on every insert. These counts cover the C++
-allocation functions in the [driver](../bench/latency.cpp). They do
-not establish that a full engine, a growing book, a new owner, or an
-expiring order can run without allocation.
+became zero after warmup. Reductions already needed zero. In those builds,
+unreserved cancel/add still allocated on every insert. The counts cover
+the C++ allocation functions in the [driver](../bench/latency.cpp).
 
-## Reproduce
+## Reproduce the historical comparison
 
-Run on an otherwise idle machine from a checkout containing the baseline.
+Use a checkout of `685aa60` that also contains `12cfdd7` in its history.
+The script compares the baseline with the working tree, so running it
+on a newer checkout measures a different implementation.
 
 ```sh
+mkdir -p build
 CXX=clang++ python3 scripts/measure_latency.py > build/latency.csv
 ```
 
